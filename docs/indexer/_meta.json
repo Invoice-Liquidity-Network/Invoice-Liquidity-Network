@@ -9,5 +9,6 @@
   "operations-checks": "Operations Checks",
   "cursor-divergence-recovery": "Cursor Divergence Recovery",
   "api-hardening": "API Hardening",
-  "observability-audit": "Observability, RPC & OpenAPI Audit"
+  "observability-audit": "Observability, RPC & OpenAPI Audit",
+  "confirmation-and-cursor": "Confirmation Depth & Cursor Recovery"
 }
