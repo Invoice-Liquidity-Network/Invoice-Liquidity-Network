@@ -1,4 +1,4 @@
-import { accessSync, constants as fsConstants, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { StrKey } from '@stellar/stellar-sdk';
@@ -49,12 +49,16 @@ export function networkForPassphrase(passphrase: string): StellarNetwork {
   return PASSPHRASES[passphrase] ?? 'custom';
 }
 
+/** Largest Stellar ledger sequence (u32). */
+export const MAX_LEDGER_SEQUENCE = 4_294_967_295;
+
 /** Integer bounds for numeric variables; `max` is inclusive. */
 export const NUMERIC_RULES: Record<string, { min: number; max?: number; unit?: string }> = {
   PORT: { min: 1, max: 65_535 },
   POLL_INTERVAL_MS: { min: 100, max: 3_600_000, unit: 'ms' },
   RPC_TIMEOUT_MS: { min: 100, max: 120_000, unit: 'ms' },
-  START_LEDGER: { min: 0 },
+  // Stellar ledger sequences are u32; anything larger can never be reached.
+  START_LEDGER: { min: 0, max: MAX_LEDGER_SEQUENCE },
   CONFIRMATION_DEPTH: { min: 0, max: 1_000, unit: 'ledgers' },
   RATE_LIMIT_WINDOW_MS: { min: 1_000, unit: 'ms' },
   RATE_LIMIT_MAX: { min: 1 },
@@ -147,10 +151,23 @@ export function validateIndexerEnv(
   }
 
   // ── Contract and network ──────────────────────────────────────────────────
+  const passphrase = env.NETWORK_PASSPHRASE ?? DEFAULT_PASSPHRASE;
+  if (passphrase.trim() === '') {
+    error('NETWORK_PASSPHRASE', 'is set but empty');
+  }
+  const network = networkForPassphrase(passphrase);
+  if (network === 'custom' && passphrase.trim() !== '') {
+    warn('NETWORK_PASSPHRASE', 'is not a known Stellar network passphrase');
+  }
+
   const contractId = env.CONTRACT_ID;
   if (contractId === undefined || contractId.trim() === '') {
     if (production) {
       error('CONTRACT_ID', 'is required when NODE_ENV=production');
+    } else if (network === 'mainnet') {
+      // The built-in default is a testnet contract: on mainnet it would index
+      // nothing (or another deployment's events) while reporting healthy.
+      error('CONTRACT_ID', 'is required when NETWORK_PASSPHRASE is mainnet');
     } else {
       warn('CONTRACT_ID', 'is not set; indexing the built-in testnet contract');
     }
@@ -159,15 +176,6 @@ export function validateIndexerEnv(
       'CONTRACT_ID',
       `must be a Stellar contract address (C…, 56 characters), got "${contractId}"`
     );
-  }
-
-  const passphrase = env.NETWORK_PASSPHRASE ?? DEFAULT_PASSPHRASE;
-  if (passphrase.trim() === '') {
-    error('NETWORK_PASSPHRASE', 'is set but empty');
-  }
-  const network = networkForPassphrase(passphrase);
-  if (network === 'custom' && passphrase.trim() !== '') {
-    warn('NETWORK_PASSPHRASE', 'is not a known Stellar network passphrase');
   }
 
   const checkRpcUrl = (variable: string, raw: string) => {
@@ -219,12 +227,39 @@ export function validateIndexerEnv(
         '":memory:" loses all indexed data on restart and is not allowed in production'
       );
   } else if (checkFilesystem) {
-    const problem = directoryProblem(dbPath);
+    const problem = databaseFileProblem(dbPath);
     if (problem) error('DB_PATH', problem);
   }
 
   for (const name of ['ARCHIVE_DB_PATH', 'ANALYTICS_DB_PATH', 'BACKUP_DIR'] as const) {
     if (env[name] !== undefined && env[name]!.trim() === '') error(name, 'is set but empty');
+  }
+
+  // The archive is ATTACHed to the primary connection and purged on a
+  // schedule; pointing it at the primary file defeats retention and lets the
+  // purge job delete from the live database.
+  const sameFile = (other: string | undefined) =>
+    other !== undefined &&
+    other.trim() !== '' &&
+    dbPath.trim() !== '' &&
+    dbPath !== ':memory:' &&
+    resolve(other) === resolve(dbPath);
+  if (sameFile(env.ARCHIVE_DB_PATH ?? 'archive.db')) {
+    error('ARCHIVE_DB_PATH', `must not be the same file as DB_PATH ("${dbPath}")`);
+  }
+  if (sameFile(env.ANALYTICS_DB_PATH)) {
+    warn(
+      'ANALYTICS_DB_PATH',
+      'is the same file as DB_PATH; analytics queries get no isolation from indexing writes'
+    );
+  }
+
+  // ── Confirmation depth ────────────────────────────────────────────────────
+  if (network === 'mainnet' && numbers.CONFIRMATION_DEPTH === 0) {
+    warn(
+      'CONFIRMATION_DEPTH',
+      'is 0 on mainnet; tip events are indexed immediately and only a later rollback can undo them'
+    );
   }
 
   // ── Backups ───────────────────────────────────────────────────────────────
@@ -283,9 +318,18 @@ function isPrivateHost(host: string): boolean {
   );
 }
 
-/** Why SQLite could not create its file next to `path`, or null if it can. */
-function directoryProblem(path: string): string | null {
-  const dir = dirname(resolve(path));
+/** Why SQLite could not open or create a database file at `path`, or null if it can. */
+function databaseFileProblem(path: string): string | null {
+  const file = resolve(path);
+  if (existsSync(file)) {
+    try {
+      if (!statSync(file).isFile()) return `"${file}" exists but is not a regular file`;
+      accessSync(file, fsConstants.R_OK | fsConstants.W_OK);
+    } catch {
+      return `"${file}" is not readable and writable`;
+    }
+  }
+  const dir = dirname(file);
   try {
     if (!statSync(dir).isDirectory()) return `parent "${dir}" is not a directory`;
   } catch {

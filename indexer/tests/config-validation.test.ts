@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -254,6 +254,118 @@ describe('startup config validation — boundaries', () => {
     expect(
       () => new CanonicalConfirmationPolicy(NUMERIC_RULES.CONFIRMATION_DEPTH.max! + 1)
     ).toThrow();
+  });
+});
+
+describe('network, database and confirmation settings (#1448)', () => {
+  it('refuses mainnet without an explicit CONTRACT_ID even outside production', () => {
+    // The built-in default is the testnet contract; on mainnet the indexer
+    // would report healthy while indexing nothing.
+    const env = prodEnv({
+      NODE_ENV: 'development',
+      CONTRACT_ID: undefined,
+      NETWORK_PASSPHRASE: MAINNET,
+      RPC_URL: 'https://rpc.example.com',
+    });
+    const result = validateIndexerEnv(env);
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContainEqual({
+      variable: 'CONTRACT_ID',
+      problem: 'is required when NETWORK_PASSPHRASE is mainnet',
+    });
+  });
+
+  it('still only warns about the default contract on testnet in development', () => {
+    const result = validateIndexerEnv(prodEnv({ NODE_ENV: 'development', CONTRACT_ID: undefined }));
+    expect(result.ok).toBe(true);
+    expect(result.warnings.map((w) => w.variable)).toContain('CONTRACT_ID');
+  });
+
+  it('rejects START_LEDGER beyond the u32 ledger sequence range', () => {
+    expect(errorVars(prodEnv({ START_LEDGER: '4294967295' }))).not.toContain('START_LEDGER');
+    expect(errorVars(prodEnv({ START_LEDGER: '4294967296' }))).toContain('START_LEDGER');
+  });
+
+  it('rejects a DB_PATH that is an existing directory', () => {
+    const dir = join(tmp, 'db-is-a-directory');
+    mkdirSync(dir, { recursive: true });
+    const result = validateIndexerEnv(prodEnv({ DB_PATH: dir }));
+    expect(result.errors.find((e) => e.variable === 'DB_PATH')?.problem).toMatch(
+      /exists but is not a regular file/
+    );
+  });
+
+  it.skipIf(process.getuid?.() === 0)('rejects an existing DB_PATH file that is read-only', () => {
+    const file = join(tmp, 'readonly.db');
+    writeFileSync(file, '');
+    chmodSync(file, 0o444);
+    try {
+      expect(
+        validateIndexerEnv(prodEnv({ DB_PATH: file })).errors.find((e) => e.variable === 'DB_PATH')
+          ?.problem
+      ).toMatch(/not readable and writable/);
+    } finally {
+      chmodSync(file, 0o644);
+    }
+  });
+
+  it('accepts an existing writable DB_PATH file (restart against a populated database)', () => {
+    const file = join(tmp, 'existing.db');
+    writeFileSync(file, '');
+    expect(errorVars(prodEnv({ DB_PATH: file }))).not.toContain('DB_PATH');
+  });
+
+  it('rejects ARCHIVE_DB_PATH resolving to the primary database file', () => {
+    const db = join(tmp, 'indexer.db');
+    expect(errorVars(prodEnv({ DB_PATH: db, ARCHIVE_DB_PATH: db }))).toContain('ARCHIVE_DB_PATH');
+    // Same file reached through a different relative spelling is still caught.
+    expect(
+      errorVars(prodEnv({ DB_PATH: 'indexer.db', ARCHIVE_DB_PATH: './indexer.db' }))
+    ).toContain('ARCHIVE_DB_PATH');
+    // The default archive path collides when DB_PATH is set to it.
+    expect(errorVars(prodEnv({ DB_PATH: 'archive.db', ARCHIVE_DB_PATH: undefined }))).toContain(
+      'ARCHIVE_DB_PATH'
+    );
+    expect(errorVars(prodEnv({ ARCHIVE_DB_PATH: join(tmp, 'archive.db') }))).not.toContain(
+      'ARCHIVE_DB_PATH'
+    );
+  });
+
+  it('warns (does not fail) when ANALYTICS_DB_PATH is the primary database', () => {
+    const db = join(tmp, 'indexer.db');
+    const result = validateIndexerEnv(prodEnv({ DB_PATH: db, ANALYTICS_DB_PATH: db }));
+    expect(result.ok).toBe(true);
+    expect(result.warnings.map((w) => w.variable)).toContain('ANALYTICS_DB_PATH');
+  });
+
+  it('warns about CONFIRMATION_DEPTH=0 on mainnet only', () => {
+    const mainnet = prodEnv({
+      NETWORK_PASSPHRASE: MAINNET,
+      RPC_URL: 'https://rpc.example.com',
+      CONFIRMATION_DEPTH: '0',
+    });
+    const result = validateIndexerEnv(mainnet);
+    expect(result.ok).toBe(true);
+    expect(result.warnings.map((w) => w.variable)).toContain('CONFIRMATION_DEPTH');
+    expect(
+      validateIndexerEnv(prodEnv({ CONFIRMATION_DEPTH: '0' })).warnings.map((w) => w.variable)
+    ).not.toContain('CONFIRMATION_DEPTH');
+  });
+
+  it('agrees with the runtime confirmation policy on accepted depths', async () => {
+    const { CanonicalConfirmationPolicy } = await import('../src/policy');
+    for (const raw of ['0', '10', '1000', '1001', '-1', '1.5', 'abc']) {
+      const configOk = !errorVars(prodEnv({ CONFIRMATION_DEPTH: raw })).includes(
+        'CONFIRMATION_DEPTH'
+      );
+      let policyOk = true;
+      try {
+        new CanonicalConfirmationPolicy(Number(raw));
+      } catch {
+        policyOk = false;
+      }
+      expect({ raw, configOk }).toEqual({ raw, configOk: policyOk });
+    }
   });
 });
 

@@ -312,7 +312,7 @@ exits with code **78** (`EX_CONFIG`; under `pnpm start` pnpm reports
   |---|---|
   | `PORT` | 1 – 65535 |
   | `POLL_INTERVAL_MS` | 100 – 3,600,000 |
-  | `START_LEDGER` | ≥ 0 |
+  | `START_LEDGER` | 0 – 4,294,967,295 (u32 ledger sequence) |
   | `CONFIRMATION_DEPTH` | 0 – 1000 |
   | `RATE_LIMIT_WINDOW_MS` | ≥ 1000 |
   | `RATE_LIMIT_MAX` | ≥ 1 |
@@ -321,10 +321,14 @@ exits with code **78** (`EX_CONFIG`; under `pnpm start` pnpm reports
   | `ARCHIVE_OLDER_THAN_DAYS`, `ARCHIVE_PURGE_OLDER_THAN_DAYS` | ≥ 1, purge ≥ archive |
   | `BACKUP_MAX_LOCAL`, `ANALYTICS_QUERY_BUDGET_MS`, all `EXPORT_*` | ≥ 1 |
 
-- `CONTRACT_ID` missing when `NODE_ENV=production`, or not a valid `C…` contract address (checksum included).
+- `CONTRACT_ID` missing when `NODE_ENV=production` **or when `NETWORK_PASSPHRASE` is mainnet**
+  (the built-in default is a testnet contract), or not a valid `C…` contract address (checksum included).
 - `NETWORK_PASSPHRASE` set but empty; `RPC_URL` not an absolute `http(s)` URL.
 - A mainnet passphrase with a testnet/futurenet RPC host, or the reverse.
-- `DB_PATH` empty, its directory missing or not writable, or `:memory:` in production.
+- `DB_PATH` empty, its directory missing or not writable, an existing path that is not a regular
+  file (e.g. a directory) or is not readable and writable, or `:memory:` in production.
+- `ARCHIVE_DB_PATH` (default `archive.db`) resolving to the same file as `DB_PATH`: the archive is
+  attached to the primary connection and purged on a schedule, so sharing the file defeats retention.
 - `ARCHIVE_ENABLED` / `BACKUP_ENABLED` set to anything other than exactly `true` or `false`
   (the code compares literally, so `False` would *enable* archival and `TRUE` would *disable* backups).
 - `BACKUP_CLOUD_PROVIDER` not one of `s3`, `gcs`, `azure`, or set without `BACKUP_CLOUD_BUCKET`.
@@ -336,6 +340,9 @@ exits with code **78** (`EX_CONFIG`; under `pnpm start` pnpm reports
 - `CONTRACT_ID` unset outside production (the testnet default is used).
 - An unrecognised `NETWORK_PASSPHRASE`.
 - Plain `http` RPC to a public host in production.
+- `ANALYTICS_DB_PATH` resolving to the same file as `DB_PATH` (no analytics isolation).
+- `CONFIRMATION_DEPTH=0` on mainnet (tip events are indexed before they are final; see
+  [confirmation-and-cursor.md](confirmation-and-cursor.md)).
 - `BACKUP_ENABLED` not `true` in production.
 - `BACKUP_CLOUD_BUCKET` without a provider; `SUBSCRIPTION_AUTH_TOKEN` shorter than 16 characters.
 

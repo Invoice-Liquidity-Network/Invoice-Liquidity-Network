@@ -1,6 +1,6 @@
 import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDb, setDb, getCursorLedger, setCursorLedger } from '../src/db';
+import { createDb, setDb, getCursorLedger, setCursorLedger, hasEvent } from '../src/db';
 import { pollOnce, setConfirmationPolicy, getConfirmationPolicy } from '../src/poller';
 import { CanonicalConfirmationPolicy } from '../src/policy';
 
@@ -182,6 +182,128 @@ describe('Issue #1261: Canonical-ledger confirmation depth policy', () => {
       // Now event 495 is confirmed and processed, cursor advances to 495 (confirmed tip 495)
       expect(getCursorLedger()).toBe(495);
       expect(fetchInvoice).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Stale, repeated and interrupted results (#1449)', () => {
+    function respond(events: unknown[], latestLedger: number) {
+      vi.mocked(server.getEvents).mockResolvedValueOnce({
+        events,
+        latestLedger,
+        cursor: `c-${latestLedger}`,
+      } as any);
+    }
+
+    it('processes a re-delivered confirmed event exactly once', async () => {
+      setCursorLedger(480);
+      const event = makeRawEvent(485, 'evt-485');
+      respond([event], 500);
+      await pollOnce();
+      // The next poll re-scans from the stored cursor and sees it again.
+      respond([event], 501);
+      await pollOnce();
+      respond([event], 501);
+      await pollOnce();
+
+      expect(fetchInvoice).toHaveBeenCalledTimes(1);
+      expect(hasEvent('evt-485')).toBe(true);
+      expect(getCursorLedger()).toBe(491);
+    });
+
+    it('does not rewind the cursor when a stale RPC node reports an older tip', async () => {
+      setCursorLedger(450);
+      respond([], 500);
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+
+      // A lagging node answers with tip 495: confirmed tip would be 485, but
+      // the cursor never moves backward and no rollback is triggered.
+      respond([makeRawEvent(492, 'evt-492')], 495);
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+      // 495 - 492 = 3 < 10: still unconfirmed against the stale tip.
+      expect(fetchInvoice).not.toHaveBeenCalled();
+    });
+
+    it('never confirms an event reported above the RPC tip, even at depth 0', async () => {
+      setConfirmationPolicy(new CanonicalConfirmationPolicy(0));
+      setCursorLedger(450);
+      // Inconsistent response: event ledger 510 > latestLedger 500.
+      respond([makeRawEvent(500, 'evt-500'), makeRawEvent(510, 'evt-510')], 500);
+      await pollOnce();
+
+      expect(hasEvent('evt-500')).toBe(true);
+      expect(hasEvent('evt-510')).toBe(false);
+      expect(getCursorLedger()).toBe(500);
+    });
+
+    it('keeps the cursor at 0 when the chain is shorter than the depth', () => {
+      const policy = new CanonicalConfirmationPolicy(10);
+      expect(policy.getConfirmedTip(5)).toBe(0);
+      expect(policy.isConfirmed(1, 5)).toBe(false);
+    });
+
+    it('does not roll back on a shallow tip re-org inside the unconfirmed window', async () => {
+      setCursorLedger(450);
+      respond([makeRawEvent(495, 'evt-495')], 500); // 495 deferred
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+
+      // Tip drops to 493 (still >= cursor 490): no rollback is needed because
+      // nothing above 490 was ever indexed; the orphaned 495 simply vanishes.
+      respond([], 493);
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+      expect(hasEvent('evt-495')).toBe(false);
+    });
+
+    it('leaves the cursor at the last committed ledger when a confirmed event fails', async () => {
+      vi.useFakeTimers();
+      try {
+        setCursorLedger(450);
+        vi.mocked(fetchInvoice).mockRejectedValue(new Error('rpc down'));
+        respond([makeRawEvent(480, 'evt-480')], 500);
+        const run = pollOnce();
+        const outcome = expect(run).rejects.toThrow('rpc down');
+        await vi.runAllTimersAsync();
+        await outcome;
+      } finally {
+        vi.useRealTimers();
+      }
+      // Nothing was committed: the cursor did not jump to the confirmed tip,
+      // so the failed event is re-read on the next cycle.
+      expect(getCursorLedger()).toBe(450);
+      expect(hasEvent('evt-480')).toBe(false);
+
+      vi.mocked(fetchInvoice).mockReset().mockResolvedValue(null);
+      respond([makeRawEvent(480, 'evt-480')], 500);
+      await pollOnce();
+      expect(hasEvent('evt-480')).toBe(true);
+      expect(getCursorLedger()).toBe(490);
+    });
+
+    it('raising the depth at runtime never rewinds; lowering it releases deferred events', async () => {
+      setCursorLedger(450);
+      respond([], 500);
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+
+      getConfirmationPolicy().setDepth(50); // confirmed tip would be 450
+      respond([], 500);
+      await pollOnce();
+      expect(getCursorLedger()).toBe(490);
+
+      getConfirmationPolicy().setDepth(2);
+      respond([makeRawEvent(497, 'evt-497')], 500);
+      await pollOnce();
+      expect(hasEvent('evt-497')).toBe(true);
+      expect(getCursorLedger()).toBe(498);
+    });
+
+    it('rejects a NaN depth at runtime and keeps the previous one', () => {
+      const policy = new CanonicalConfirmationPolicy(10);
+      expect(() => policy.setDepth(Number.NaN)).toThrow(/Invalid confirmation depth/);
+      expect(policy.getDepth()).toBe(10);
     });
   });
 });

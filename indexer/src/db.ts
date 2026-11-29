@@ -728,12 +728,30 @@ export function getCursorSnapshot(): { ledger: number; updatedAt: number } | nul
   return row ? { ledger: row.last_ledger, updatedAt: row.updated_at } : null;
 }
 
+/** Largest Stellar ledger sequence (u32). */
+const MAX_LEDGER_SEQUENCE = 4_294_967_295;
+
+/**
+ * Reject a cursor value that is not a ledger sequence. A NaN, fractional,
+ * negative or out-of-range value would either slip past the monotonicity
+ * comparison (`NaN < current` is false) or persist a cursor that can never be
+ * resumed from correctly, so cursor writes fail closed instead (#1451).
+ */
+function assertLedgerSequence(ledger: number, operation: string): void {
+  if (!Number.isSafeInteger(ledger) || ledger < 0 || ledger > MAX_LEDGER_SEQUENCE) {
+    throw new Error(
+      `[DB] Invalid ledger sequence for ${operation}: ${ledger} (must be an integer between 0 and ${MAX_LEDGER_SEQUENCE})`
+    );
+  }
+}
+
 /**
  * Persist the last processed ledger sequence.
  * Enforces cursor monotonicity: normal forward indexing cannot rewind the cursor.
  * Rewinds are only permitted via explicit authorized rollback (`allowRewind = true`).
  */
 export function setCursorLedger(ledger: number, allowRewind = false): void {
+  assertLedgerSequence(ledger, 'setCursorLedger');
   const current = getCursorLedger();
   if (!allowRewind && ledger < current) {
     try {
@@ -770,6 +788,7 @@ export function rollbackToLedger(
   ledger: number,
   decisionId?: number
 ): { eventsRemoved: number; invoicesAffected: number; affectedInvoiceIds: number[] } {
+  assertLedgerSequence(ledger, 'rollbackToLedger');
   const db = getDb();
   let eventsRemoved = 0;
   let invoicesAffected = 0;
