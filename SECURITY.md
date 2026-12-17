@@ -32,17 +32,15 @@ Security fixes are provided for the latest major version of each maintained ILN 
 
 Please report suspected vulnerabilities privately. Do not open a public issue, discussion, or pull request with exploit details before the maintainers have investigated and shipped any necessary fix.
 
-**Preferred reporting channel:**
+**Canonical reporting channel: GitHub Private Vulnerability Reporting**
 
-- **GitHub Private Vulnerability Advisory** — Open a private GitHub Security Advisory on the affected ILN repository.
-  - Navigate to the repository's Security tab and click "Report a vulnerability".
-  - If the button is not visible, verify that Private Vulnerability Reporting is enabled for the repository. Contact maintainers if it is not.
-  - This creates a private advisory that maintainers can triage and respond to without public visibility.
+- Open a private GitHub Security Advisory on the affected ILN repository. Navigate to its Security tab and select "Report a vulnerability". This is the single canonical channel for vulnerability details.
 
-**Alternative reporting channels:**
+**If private reporting is unavailable:**
 
-- Email: `security@invoiceliquidity.network` (note: MX records for this domain are currently being restored; if mail delivery fails, use GitHub Private Advisory above)
-- GitHub Issues or Discussions (temporary workaround): If neither channel above is available, file an issue or discussion marked "security" or "vulnerability" and request confidential handling. Maintainers will establish a private channel.
+- Email `security@invoiceliquidity.network`. If email delivery also fails, use the [private security channel request template](./.github/ISSUE_TEMPLATE/security-private-channel.md) to ask maintainers to invite you to a private advisory. That request is public: include only your GitHub username and no vulnerability details.
+
+Do not disclose vulnerability details in a public issue, discussion, pull request, or the private-channel request template.
 
 Include as much of the following as you can:
 

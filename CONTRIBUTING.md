@@ -93,6 +93,20 @@ with an extended `type-enum`.
 Because both points load the same config file, anything accepted by one is
 accepted by the other.
 
+### Pinning third-party GitHub Actions
+
+Third-party actions must use a full 40-character commit SHA, with the matching
+release or version in a trailing comment. Renovate manages GitHub Actions with
+digest pinning and groups routine updates into its weekly dependency batch.
+Maintainers should review action-update PRs at least weekly, check the upstream
+release notes, and confirm the SHA and version comment refer to the same
+release. Prioritize security fixes rather than waiting for the weekly batch.
+
+If Renovate misses an update, verify the upstream release and update both the
+SHA and version comment in a PR. Do not use a mutable tag or branch; exceptions
+must be recorded in [`.github/workflow-policy.json`](./.github/workflow-policy.json).
+Run `pnpm check:workflow-policy` and `pnpm test:workflow-policy` before merging.
+
 Allowed types (must match exactly; both commits and PR titles):
 
 `feat`, `fix`, `docs`, `chore`, `test`, `refactor`, `perf`, `ci`, `design`, `build`

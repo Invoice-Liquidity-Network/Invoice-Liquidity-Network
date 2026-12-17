@@ -10,7 +10,7 @@ no description, no affected component, no severity, no proof-of-concept,
 no transaction hashes, no links to gists or forks. Fill in your username only.
 -->
 
-I have a security report for this repository and would like to submit it privately.
+Use this public request only if you cannot open a GitHub Private Vulnerability Advisory. I have a security report for this repository and would like to submit it privately.
 
 GitHub username to add to a private advisory: @
 

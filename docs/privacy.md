@@ -148,8 +148,7 @@ Before onboarding residents of any launch country, record the exact countries an
 ## 7. Contact
 
 For security-related inquiries, data-export / deletion requests, and privacy concerns:
-- **Primary**: Use the reporting channels in [`SECURITY.md`](../SECURITY.md) (GitHub Private Vulnerability Advisory preferred)
-- **Email**: security@invoiceliquidity.network (monitored; if mail delivery fails, use GitHub Advisory or alternative channels in SECURITY.md)
-- **Alternative**: Open a GitHub issue marked "security" or "privacy" and request confidential handling
+- **Security vulnerabilities**: Use GitHub Private Vulnerability Reporting as described in [`SECURITY.md`](../SECURITY.md). If unavailable, use only the private fallbacks listed there; never post vulnerability details in an issue.
+- **Non-sensitive privacy inquiries**: Email security@invoiceliquidity.network or open a regular GitHub issue. Public issues cannot be handled confidentially.
 
 *Retention behavior described above reflects the code paths and deployment defaults in this repository. Provider-side processing, actual deployed regions, backup lifecycle configuration, and country-specific legal compliance require deployment evidence and review before launch.*

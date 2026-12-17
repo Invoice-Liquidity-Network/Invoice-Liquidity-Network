@@ -140,7 +140,7 @@ that choice as an input instead: `dtolnay/rust-toolchain` gets `toolchain: stabl
 `pinDigests: true` for the `github-actions` manager, so Renovate opens PRs that bump both the
 SHA and the version comment when a new release ships. Do not hand-edit SHAs to "latest"; let
 Renovate propose the update so the version comment stays accurate. See
-[CONTRIBUTING.md](../CONTRIBUTING.md#pinning-third-party-actions) for the contributor policy.
+[CONTRIBUTING.md](../CONTRIBUTING.md#pinning-third-party-github-actions) for the contributor policy.
 
 ## Reusable workflow templates
 
