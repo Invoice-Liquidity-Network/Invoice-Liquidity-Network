@@ -89,6 +89,8 @@ try {
   const reviewerRows = [];
   let itemColumns = null;
   let reviewerColumns = null;
+  let maintainerColumns = null;
+  const maintainerRows = [];
 
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith('|')) continue;
@@ -100,15 +102,19 @@ try {
     if (cells.includes('Role') && cells.includes('Reviewer') && cells.includes('Sign-off')) {
       reviewerColumns = Object.fromEntries(cells.map((cell, column) => [cell, column]));
       itemColumns = null;
+      maintainerColumns = null;
       continue;
     }
     if (cells.includes('Role') && cells.includes('Maintainer')) {
       itemColumns = null;
       reviewerColumns = null;
+      maintainerColumns = Object.fromEntries(cells.map((cell, column) => [cell, column]));
       continue;
     }
     if (/^[\s|:-]+$/.test(line)) continue;
-    if (itemColumns && cells.length > itemColumns.Status) {
+    if (maintainerColumns && cells.length > maintainerColumns.Signature) {
+      maintainerRows.push({ cells, lineNumber: index + 1, columns: maintainerColumns });
+    } else if (itemColumns && cells.length > itemColumns.Status) {
       itemRows.push({ cells, lineNumber: index + 1, columns: itemColumns });
     } else if (reviewerColumns && cells.length > reviewerColumns['Sign-off']) {
       reviewerRows.push({ cells, lineNumber: index + 1, columns: reviewerColumns });
@@ -148,6 +154,14 @@ try {
     }
     if (!evidence) errors.push(`Line ${row.lineNumber}: checklist item has no evidence link.`);
     else addLocalEvidenceErrors(evidence, row.lineNumber);
+    // Issue #1523: when the table carries a Verification artifact column, every
+    // gate needs one that resolves, whatever its planning status.
+    if (row.columns['Verification artifact'] !== undefined) {
+      const artifact = row.cells[row.columns['Verification artifact']];
+      if (!artifact || markdownLinks(artifact).length === 0) {
+        errors.push(`Line ${row.lineNumber}: checklist item has no verification artifact link.`);
+      } else addLocalEvidenceErrors(artifact, row.lineNumber);
+    }
     row.owner = owner;
     row.status = status;
   }
@@ -178,6 +192,45 @@ try {
       }
     }
     if (rehearsal && row.cells[row.columns.Role]) signedAreas.add(row.cells[row.columns.Role]);
+  }
+
+  // Issue #1523: every approval is a launch gate and must cite evidence.
+  const hasLink = (text) => markdownLinks(text ?? '').length > 0;
+  const gateEvidence = (row, label, requireLink) => {
+    const cell = row.cells[row.columns.Evidence];
+    if (row.columns.Evidence === undefined) {
+      errors.push(`Line ${row.lineNumber}: ${label} table has no Evidence column.`);
+    } else if (hasLink(cell)) addLocalEvidenceErrors(cell, row.lineNumber);
+    else if (requireLink) errors.push(`Line ${row.lineNumber}: ${label} "${row.cells[row.columns.Role]}" has no evidence link.`);
+  };
+  for (const row of maintainerRows) {
+    const confirmed = row.cells[row.columns.Signature] === 'Confirmed';
+    gateEvidence(row, 'maintainer sign-off', confirmed);
+    if (rehearsal && !confirmed) {
+      errors.push(`Prelaunch rehearsal blocked: maintainer sign-off for "${row.cells[row.columns.Role]}" is not Confirmed.`);
+    }
+  }
+  for (const row of reviewerRows) {
+    gateEvidence(row, 'reviewer sign-off', row.cells[row.columns['Sign-off']] === 'Signed');
+  }
+
+  const finalSection = content.match(/^## Final Coordinated Cross-Repo Sign-off\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
+  if (finalSection) {
+    const startLine = content.slice(0, finalSection.index).split('\n').length;
+    for (const [offset, line] of finalSection[1].split('\n').entries()) {
+      const box = line.match(/^- \[( |x|X)\] (.+)$/);
+      if (!box) continue;
+      const lineNumber = startLine + 1 + offset;
+      const label = box[2].replace(/\*\*/g, '').split(':')[0].trim();
+      if (box[1] === ' ') {
+        // Unchecked security or rollback approvals block in every mode.
+        if (rehearsal || /\b(?:security|audit|rollback|roll back)\b/i.test(box[2])) {
+          errors.push(`Line ${lineNumber}: approval "${label}" is unchecked.`);
+        }
+      } else if (!hasLink(line)) {
+        errors.push(`Line ${lineNumber}: approval "${label}" is checked but cites no evidence link.`);
+      } else addLocalEvidenceErrors(line, lineNumber);
+    }
   }
 
   if (rehearsal) {

@@ -18,6 +18,13 @@ on:
     paths:
       - 'docs/security-guide.md'
       - 'docs/threat-model.md'
+      - 'docs/security.md'
+      - 'docs/incident-response.md'
+      - 'SECURITY.md'
+      - 'docs/evidence/external-security-audit.json'
+      - 'scripts/check-security-ops-docs.mjs'
+      - 'scripts/lib/security-ops-docs.mjs'
+      - 'scripts/__tests__/security-ops-docs.test.mjs'
       - 'docs/runbooks/security-docs.md'
       - 'packages/docs/content/security/**'
       - 'indexer/src/**'
@@ -65,6 +72,12 @@ jobs:
 
       - name: Check security guide and threat model
         run: node scripts/check-security-docs.mjs --json="$RUNNER_TEMP/security-docs-report.json"
+
+      - name: Unit tests for the security page and incident runbook guard
+        run: node --test scripts/__tests__/security-ops-docs.test.mjs
+
+      - name: Check security page and incident runbook
+        run: node scripts/check-security-ops-docs.mjs --json="$RUNNER_TEMP/security-ops-docs-report.json"
 
       - name: Upload report
         if: always()

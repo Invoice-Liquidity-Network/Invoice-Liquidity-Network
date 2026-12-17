@@ -53,6 +53,14 @@ Include as much of the following as you can:
 - Any known limitations, prerequisites, or suggested mitigations
 - Your preferred contact details and disclosure timeline constraints
 
+### Opening a private channel for a reporter
+
+If the advisory button is missing and email bounces, open an issue from the
+[private security channel request template](.github/ISSUE_TEMPLATE/security-private-channel.md).
+Put **only your GitHub username** in it: no description, component, severity, proof-of-concept, or links.
+A maintainer will invite you to a private advisory and then close or delete the public issue.
+Anything sensitive posted in the public issue should be treated as disclosed.
+
 ## Vulnerability Classes
 
 The examples below are in scope when they affect ILN confidentiality, integrity, availability, signer safety, protocol accounting, or user funds.

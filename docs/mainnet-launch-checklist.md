@@ -3,7 +3,7 @@
 This checklist tracks the requirements that must be verified before ILN mainnet deployment. Each item has an owner, a planning status, a context link, and a repository-local verification artifact. Status alone never establishes launch readiness.
 
 Checklist owner: Release lead
-Last reviewed: 2026-11-23
+Last reviewed: 2026-12-17
 Freshness window: 30 days
 
 Status values:
@@ -103,6 +103,25 @@ The exception process itself is verified by the existence of:
 | CHANGELOG current | Confirm release notes describe mainnet readiness changes and any breaking changes. | Release lead | Done | [`CHANGELOG.md`](../CHANGELOG.md) | [Changelog](../CHANGELOG.md) |
 | Community announcement prepared | Prepare launch announcement, support channels, incident contact, and maintainer availability plan. | Community lead | In progress | [Community announcement](community-announcement.md) | [Launch communications evidence](evidence/launch-communications.md) |
 
+## Evidence Required for Every Launch Gate
+
+A gate is any checklist row, maintainer attestation, independent reviewer sign-off, or final cross-repo approval. Each one must cite evidence, and [`check-mainnet-launch-readiness.mjs`](../scripts/check-mainnet-launch-readiness.mjs) enforces it:
+
+| Gate | Evidence rule | Fails when |
+| --- | --- | --- |
+| Checklist row | `Link` and `Verification artifact` columns each hold a link to an existing repository file or an `https` URL | A link is missing or its local path does not exist |
+| Maintainer sign-off | `Evidence` column links the artifact the attestation rests on | A `Confirmed` row has no evidence, or in rehearsal any row is not `Confirmed` |
+| Independent reviewer | `Evidence` column links the review once `Signed`; `Pending` rows say so | A `Signed` row has no evidence link, or in rehearsal any row is not `Signed` with a fresh date |
+| Final cross-repo approval | Each checked box (`- [x]`) cites at least one evidence link | A checked box has no link or a dead link |
+
+**Unchecked security or rollback approvals block in every mode**, not only in the prelaunch rehearsal: a `- [ ]` approval that mentions security, audit, or rollback fails validation. Any other unchecked approval, `Pending` reviewer, or non-`Done` row blocks the rehearsal (`--rehearsal`).
+
+Current state of the gates the check cannot close:
+
+- **External audit** — row status `Blocked`; the manifest is `pending`. Nothing here claims otherwise. The Security lead's `Confirmed` attestation above is an internal sign-off and is not a substitute for the audit.
+- **Independent reviewers** — all six are `Pending`; the rehearsal fails until named, independent reviewers sign. Naming them is a maintainer decision.
+- **Rollback** — the dry run is recorded in [Dry run record](mainnet-deployment-dry-run.md). The [pause rehearsal](emergency-pause-rehearsal.md) lists its production checklist as unchecked, so rollback readiness there remains a maintainer decision before launch.
+
 ## Automatic Status Updates
 
 The [`Mainnet Checklist Status`](../.github/workflows/mainnet-checklist-status.yml) workflow scans links in this file when an issue is closed or when maintainers run it manually. If a row links to a closed issue in this repository, the workflow changes that row's status to `Done` and opens a pull request with the generated update.
@@ -113,25 +132,25 @@ The workflow only updates planning status; it does not establish launch readines
 
 Mainnet launch requires completed evidence for every checklist row, a current independent external audit, resolved or explicitly accepted audit findings, and maintainer sign-off below. Planning status is not a launch gate.
 
-| Role | Maintainer | Signature | Date |
-| --- | --- | --- | --- |
-| Protocol lead | @Greymantron | Confirmed | August 30, 2026 |
-| Security lead | @Greymantron | Confirmed | August 30, 2026 |
-| Infrastructure lead | @Greymantron | Confirmed | August 30, 2026 |
-| SDK lead | @Greymantron | Confirmed | August 30, 2026 |
-| Release lead | @Greymantron | Confirmed | August 30, 2026 |
-| Community lead | @Greymantron | Confirmed | August 30, 2026 |
+| Role | Maintainer | Signature | Date | Evidence |
+| --- | --- | --- | --- | --- |
+| Protocol lead | @Greymantron | Confirmed | August 30, 2026 | [Emergency pause rehearsal](emergency-pause-rehearsal.md) |
+| Security lead | @Greymantron | Confirmed | August 30, 2026 | [External audit manifest](evidence/external-security-audit.json) (status `pending`) |
+| Infrastructure lead | @Greymantron | Confirmed | August 30, 2026 | [Indexer recovery time objective](evidence/indexer-recovery-time-objective.md) |
+| SDK lead | @Greymantron | Confirmed | August 30, 2026 | [SDK XDR tests](../packages/sdk/src/xdr.test.ts) |
+| Release lead | @Greymantron | Confirmed | August 30, 2026 | [Dry run record](mainnet-deployment-dry-run.md) |
+| Community lead | @Greymantron | Confirmed | August 30, 2026 | [Launch communications evidence](evidence/launch-communications.md) |
 
 Independent reviewer sign-off is separate from maintainer attestation. Reviewers must not own checklist items; the readiness rehearsal requires each review area to have a named independent reviewer with a current `Signed` decision.
 
-| Role | Reviewer | Relationship | Sign-off | Date |
-| --- | --- | --- | --- | --- |
-| Protocol lead | TBD | Independent | Pending | TBD |
-| Security lead | TBD | Independent | Pending | TBD |
-| Infrastructure lead | TBD | Independent | Pending | TBD |
-| SDK lead | TBD | Independent | Pending | TBD |
-| Release lead | TBD | Independent | Pending | TBD |
-| Community lead | TBD | Independent | Pending | TBD |
+| Role | Reviewer | Relationship | Sign-off | Date | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| Protocol lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
+| Security lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
+| Infrastructure lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
+| SDK lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
+| Release lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
+| Community lead | TBD | Independent | Pending | TBD | Pending: no signed review recorded |
 
 ## Launch Evidence Gate
 
@@ -143,12 +162,12 @@ The Release lead owns recovery. Complete `docs/evidence/external-security-audit.
 
 This final reconciliation pass ensures that readiness across all three core repositories (Contracts, Frontend, Infrastructure) is confirmed and mutually consistent.
 
-- [x] **Smart Contracts Readiness**: Audit remediations resolved. Maintainer Sign-off confirmed on August 25, 2026.
-- [x] **Frontend & Client Readiness**: Wallet security & PII handling verified. Maintainer Sign-off confirmed on August 26, 2026.
-- [x] **Infrastructure & Network**: Privacy policy, Trust & Liquidity model, and Auditor package published.
+- [x] **Smart Contracts Readiness**: Audit remediations resolved. Maintainer Sign-off confirmed on August 25, 2026. Evidence: [Upgrade test package](../packages/upgrade-tests), [Emergency pause rehearsal](emergency-pause-rehearsal.md).
+- [x] **Frontend & Client Readiness**: Wallet security & PII handling verified. Maintainer Sign-off confirmed on August 26, 2026. Evidence: [Privacy policy](privacy.md), [SDK trust model](sdk-trust-model.md).
+- [x] **Infrastructure & Network**: Privacy policy, Trust & Liquidity model, and Auditor package published. Evidence: [Trust & Liquidity model](trust-liquidity-model.md), [Auditor onboarding](auditor-onboarding.md).
 
 This section records cross-repository maintainer attestations; its checkboxes do not authorize launch. The evidence workflow and current external audit manifest are the authoritative launch gate.
 
-- [x] **Final Org-Level Sign-off**: Cross-repo readiness attestations recorded; launch remains subject to the evidence gate.
+- [x] **Final Org-Level Sign-off**: Cross-repo readiness attestations recorded; launch remains subject to the evidence gate. Evidence: [Launch exceptions register](evidence/launch-exceptions.md), [External audit manifest](evidence/external-security-audit.json).
   - **Maintainer(s)**: @Greymantron
   - **Date**: August 30, 2026

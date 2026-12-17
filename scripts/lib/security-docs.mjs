@@ -17,6 +17,10 @@
  *   - every repository path either document mentions exists;
  *   - the HTTP security-header middleware is identical in every service and
  *     registered before anything else in each app;
+ *   - the deployed-surface inventory names a real source for every deployable
+ *     component and only cites threat rows that exist (reconciliation);
+ *   - assumptions that need an external audit stay `open` until the audit
+ *     manifest says `complete`;
  *   - the canonical-site ports carry the same tables as their sources.
  *
  * Dependency-free: plain Node. Every finding is { rule, file, line, message }.
@@ -37,6 +41,8 @@ export const RULES = {
   HEADERS_DRIFT: 'headers-drift',
   HEADERS_ORDER: 'headers-not-first',
   PORT_DRIFT: 'port-drift',
+  SURFACE: 'surface-drift',
+  AUDIT: 'audit-assumption',
 };
 
 export const THREAT_MODEL = 'docs/threat-model.md';
@@ -391,7 +397,7 @@ export function checkPorts(root, report) {
       report(RULES.PORT_DRIFT, port, 0, `canonical port of ${source} is missing`);
       continue;
     }
-    for (const name of ['mitigations', 'claims']) {
+    for (const name of ['mitigations', 'claims', 'surfaces', 'audit-assumptions']) {
       const a = src && extractTable(src, name);
       if (!a) continue;
       const b = extractTable(dst, name);
@@ -403,6 +409,115 @@ export function checkPorts(root, report) {
   }
 }
 
+/**
+ * Deployable components that must appear in the surface inventory. Adding a
+ * service without listing it (and so without a threat row) fails the check.
+ */
+export const REQUIRED_SURFACES = [
+  'indexer/src/api.ts',
+  'oracle-service/src/index.ts',
+  'notifications/src/api.ts',
+  'workers/analytics-collector/worker.ts',
+  'packages/sdk/src/simulation.ts',
+  'cli/src',
+  '.github/workflows',
+];
+
+export const AUDIT_MANIFEST = 'docs/evidence/external-security-audit.json';
+
+function mitigationIds(root) {
+  const markdown = fileText(root, THREAT_MODEL);
+  const table = markdown && extractTable(markdown, 'mitigations');
+  return new Set((table?.rows ?? []).map((r) => r.cells[0]));
+}
+
+export function checkSurfaces(root, report) {
+  const doc = THREAT_MODEL;
+  const markdown = fileText(root, doc);
+  const table = markdown && extractTable(markdown, 'surfaces');
+  if (!table) {
+    report(RULES.SURFACE, doc, 0, 'surfaces table markers not found');
+    return { surfaces: 0 };
+  }
+  const ids = mitigationIds(root);
+  const listed = new Set();
+  const seen = new Set();
+  for (const row of table.rows) {
+    const [id, name, source, , threats] = row.cells;
+    if (row.cells.length !== 5 || !/^DS-\d+$/.test(id ?? '')) {
+      report(RULES.SURFACE, doc, row.line, `malformed row: ${row.raw.slice(0, 80)}`);
+      continue;
+    }
+    if (seen.has(id)) report(RULES.SURFACE, doc, row.line, `${id} is listed twice`);
+    seen.add(id);
+    const refs = parseEvidence(source);
+    const external = /\]\(https:\/\/[^)]+\)/.test(source);
+    if (refs.length === 0 && !external) {
+      report(RULES.SURFACE, doc, row.line, `${id} (${name}): source must be a repository path or an https link`);
+    }
+    for (const { path } of refs) {
+      listed.add(path);
+      if (!existsSync(join(root, path))) {
+        report(RULES.SURFACE, doc, row.line, `${id}: source ${path} does not exist`);
+      }
+    }
+    const cited = [...(threats ?? '').matchAll(/TM-\d+\.\d+[a-z]?/g)].map((m) => m[0]);
+    if (cited.length === 0) {
+      report(RULES.SURFACE, doc, row.line, `${id}: cites no threat row — an unmodelled surface`);
+    }
+    for (const tm of cited) {
+      if (!ids.has(tm)) report(RULES.SURFACE, doc, row.line, `${id}: ${tm} is not in the mitigation table`);
+    }
+  }
+  for (const required of REQUIRED_SURFACES) {
+    if (!listed.has(required)) {
+      report(RULES.SURFACE, doc, 0, `deployable component ${required} is not in the surface inventory`);
+    }
+  }
+  return { surfaces: table.rows.length };
+}
+
+export function checkAuditAssumptions(root, report) {
+  const doc = THREAT_MODEL;
+  const markdown = fileText(root, doc);
+  const table = markdown && extractTable(markdown, 'audit-assumptions');
+  if (!table) {
+    report(RULES.AUDIT, doc, 0, 'audit-assumptions table markers not found');
+    return { assumptions: 0, open: 0 };
+  }
+  let auditComplete = false;
+  const manifest = fileText(root, AUDIT_MANIFEST);
+  if (manifest === null) {
+    report(RULES.AUDIT, AUDIT_MANIFEST, 0, 'external audit manifest is missing');
+  } else {
+    try {
+      auditComplete = JSON.parse(manifest).status === 'complete';
+    } catch {
+      report(RULES.AUDIT, AUDIT_MANIFEST, 0, 'external audit manifest is not valid JSON');
+    }
+  }
+  let open = 0;
+  const seen = new Set();
+  for (const row of table.rows) {
+    const [id, assumption, owner, state] = row.cells;
+    if (row.cells.length !== 4 || !/^AA-\d+$/.test(id ?? '') || !assumption) {
+      report(RULES.AUDIT, doc, row.line, `malformed row: ${row.raw.slice(0, 80)}`);
+      continue;
+    }
+    if (seen.has(id)) report(RULES.AUDIT, doc, row.line, `${id} is listed twice`);
+    seen.add(id);
+    if (!OWNER.test(owner ?? '')) report(RULES.AUDIT, doc, row.line, `${id}: a decision owner (@org/team) is required`);
+    if (state !== 'open' && state !== 'closed') {
+      report(RULES.AUDIT, doc, row.line, `${id}: state must be open or closed — got "${state}"`);
+    } else if (state === 'closed' && !auditComplete) {
+      report(RULES.AUDIT, doc, row.line, `${id}: closed while ${AUDIT_MANIFEST} is not complete`);
+    }
+    if (state === 'open') open += 1;
+  }
+  if (table.rows.length === 0) report(RULES.AUDIT, doc, 0, 'no assumptions listed — state what is unverified');
+  return { assumptions: table.rows.length, open };
+}
+
 export function checkSecurityDocs(root) {
   const findings = [];
   const report = (rule, file, line, message) => findings.push({ rule, file, line, message });
@@ -410,6 +525,8 @@ export function checkSecurityDocs(root) {
   const claims = checkClaims(root, report);
   const paths = checkMentionedPaths(root, report);
   const headers = checkHeaders(root, report);
+  const surfaces = checkSurfaces(root, report);
+  const audit = checkAuditAssumptions(root, report);
   checkPorts(root, report);
   const byRule = {};
   for (const f of findings) byRule[f.rule] = (byRule[f.rule] ?? 0) + 1;
@@ -426,6 +543,9 @@ export function checkSecurityDocs(root) {
       claims: claims.claims,
       pathsChecked: paths.paths,
       headerServices: headers.services,
+      surfaces: surfaces.surfaces,
+      auditAssumptions: audit.assumptions,
+      auditOpen: audit.open,
     },
   };
 }

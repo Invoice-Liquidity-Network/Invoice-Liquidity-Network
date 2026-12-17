@@ -80,13 +80,13 @@ The indexer parses Soroban event streams to populate the REST API (`/v1/invoice/
    systemctl stop iln-indexer
    ```
 3. **Restore SQLite WAL Backup**:
-   Locate the latest verified SQLite snapshot (managed via `scripts/monitor.sh` and database backup routines):
+   Snapshots are written by the indexer's `BackupManager` when `BACKUP_ENABLED=true` (disabled by default) into `BACKUP_DIR`; see [Indexer Backup & Archive](./indexer/backup-archive.md#manual-recovery). If backups were never enabled there is nothing to restore: skip to a full resync from `START_LEDGER` on an empty database (Scenario H).
    ```bash
    # Backup corrupted file for forensic investigation
    mv indexer.db indexer_corrupted_$(date +%s).sqlite
 
-   # Restore latest clean snapshot
-   cp /var/backups/iln/indexer_last_good.sqlite indexer.db
+   # Restore the latest clean snapshot from BACKUP_DIR (the file name is whatever BackupManager wrote)
+   cp "$BACKUP_DIR/<latest-snapshot>" indexer.db
    ```
 4. **Reconcile Ledger Cursor & Resync**:
    Inspect the last synced ledger marker in the restored database and restart the indexer with resynchronization enabled:
@@ -118,7 +118,8 @@ The indexer's polling loop fetches new ledger events every N milliseconds. If da
 1. **Check Indexer Health Endpoint**:
    ```bash
    curl http://indexer:3001/health
-   # Should return: { "status": "ok", "db": "ok", "lastLedger": <N> }
+   # Should return: { "status": "ok", "db": "ok", "lastSync": "<ISO time the cursor last advanced>", "uptime": <ms> }
+   # A database failure returns HTTP 503 with "status": "error".
    ```
 
 2. **Check Cursor Advancement**:
@@ -159,10 +160,9 @@ The indexer's polling loop fetches new ledger events every N milliseconds. If da
    # If it shows "SCAN TABLE cursor", indexes are missing or corrupted
    ```
 
-3. **If Indexes Are Missing: Rebuild Indexes from Schema**:
-   The indexer schema includes indexes in `indexer/src/db.ts`. If indexes are missing, manually re-apply the schema:
+3. **If Indexes Are Missing: Let the Service Recreate Them**:
+   `indexer/src/db.ts` creates every table and index with `CREATE ... IF NOT EXISTS` at startup, so restarting the service re-applies the schema. (`db.ts` is TypeScript, not SQL: it cannot be piped into `sqlite3`.)
    ```bash
-   sqlite3 indexer.db < indexer/src/db.ts
    systemctl restart iln-indexer
    ```
 
@@ -177,7 +177,7 @@ The indexer's polling loop fetches new ledger events every N milliseconds. If da
 
 #### 5. Prevention
 
-Deploy the following Prometheus alerting rules (located in `monitoring/prometheus/indexer-alerts.yml`):
+No indexer slow-query or cursor-stall alert rules are shipped in this repository (`monitoring/prometheus/` has no indexer alert file; see the gap in the [prerequisites table](#7-incident-prerequisites-machine-checked)). Add rules like the following in your own alerting stack, using the metrics the indexer exports at `GET /metrics`:
 
 ```yaml
 - alert: IndexerSlowQuery
@@ -188,7 +188,7 @@ Deploy the following Prometheus alerting rules (located in `monitoring/prometheu
     description: "95th percentile query duration exceeds 5 seconds. Check PRAGMA integrity_check and query plans."
 
 - alert: IndexerCursorStalled
-  expr: increase(iln_last_processed_ledger[2m]) == 0
+  expr: iln_cursor_age_seconds > 120
   for: 1m
   annotations:
     summary: "Indexer cursor has not advanced in 2 minutes"
@@ -211,13 +211,14 @@ The `oracle-service` assesses payer addresses and returns credit scores and veri
    vercel --prod
    ```
    *(See [Frontend Incident Response Runbook](https://github.com/Invoice-Liquidity-Network/ILN-Frontend/blob/main/docs/incident-response.md#step-1-execute-feature-flag-kill-switches)).*
-2. **Purge Poisoned Oracle Cache**:
-   If the oracle service cache contains manipulated payer reputation records, purge the internal cache:
+2. **Invalidate Poisoned Verdicts per Payer**:
+   If the oracle service cache holds a manipulated verdict for a payer, drop it. The only invalidation route is per payer; there is no purge-all route and no admin secret (`ORACLE_PORT` sets the port):
    ```bash
-   # Send cache purge command to oracle service API
-   curl -X POST http://localhost:3010/v1/admin/purge-cache \
-     -H "Authorization: Bearer ${ORACLE_ADMIN_SECRET}"
+   curl -X POST "http://localhost:${ORACLE_PORT}/v1/cache/invalidate" \
+     -H "Content-Type: application/json" \
+     -d '{"payer":"<STELLAR_ADDRESS>"}'
    ```
+   The route is unauthenticated (gap TM-3.6b in the [Threat Model](./threat-model.md#36-oracle-service-administrative-surface)): run it from inside the private network only. To clear every verdict at once, restart the service with its Redis cache flushed.
 3. **Audit Smart Contract Fallback Mode**:
    Confirm that the Soroban contract's static bounds fallback is active. Per [backend/docs/security.md#oracle-integration--manipulation](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract/blob/main/docs/security.md#oracle-integration--manipulation), smart contracts do not depend solely on off-chain oracle prices for accounting and enforce safety limits natively.
 4. **Rotate Oracle Signing Keys & Update On-Chain Registry**:
@@ -246,7 +247,7 @@ Every `oracle-service` paging alert (`monitoring/prometheus/oracle-service-alert
 #### OracleAllVerificationsRejected
 - **Trigger**: >95% rejection rate over 10m — `fund_invoice()`'s require_oracle_verification path is effectively closed.
 - **Triage**: inspect the outcome breakdown — `rejected-stale-data` points at a broken indexer feed (Scenario B), `rejected-low-trust` at a reputation-lookup failure.
-- **Action**: treat as SEV-1; follow Containment steps 1–3 above (kill-switch, cache purge, contract fallback audit).
+- **Action**: treat as SEV-1; follow Containment steps 1–3 above (kill-switch, per-payer cache invalidation, contract fallback audit).
 
 #### OracleStaleResponsesRising
 - **Trigger**: any stale verdicts served over 10m.
@@ -276,27 +277,19 @@ Every `oracle-service` paging alert (`monitoring/prometheus/oracle-service-alert
 The notifications service processes user subscriptions and dispatches webhooks, emails, and SMS alerts upon invoice state changes. Attackers may attempt Server-Side Request Forgery (SSRF) via malicious webhook URLs (`/subscribe`), send webhook spam, or exhaust SMS/email budgets.
 
 #### 2. Containment & Remediation Workflow
-1. **Activate Circuit Breaker & Clamping**:
-   If webhook delivery targets are attacking internal endpoints or failing repeatedly:
+1. **Know What Is Already Blocked**:
+   Webhook targets are re-resolved immediately before every POST and rejected unless every resolved address is public (`notifications/src/ssrf.ts`); rejections are counted as `ssrf_rejected` in `GET /metrics`. There is no `BLOCKED_DOMAINS` or `DISALLOWED_WEBHOOK_HOSTS` setting and no admin circuit-breaker endpoint: the blocklist is code.
+2. **Stop Dispatch**:
+   If deliveries are abusive or failing repeatedly, stop the service. Notifications are journaled before sending and resume from the journal on restart (`notifications/tests/crash-recovery.test.ts`), so stopping delays delivery but does not lose it.
    ```bash
-   # Trigger emergency webhook pause via service admin endpoint
-   curl -X POST http://localhost:4001/admin/circuit-breaker/trip \
-     -H "Authorization: Bearer ${NOTIFICATIONS_ADMIN_SECRET}"
+   systemctl stop iln-notifications
    ```
-2. **Rotate Webhook HMAC Signing Secret**:
-   If webhook secret leakage is suspected, rotate the secret to invalidate unverified dispatches:
-   ```bash
-   # Update WEBHOOK_HMAC_SECRET in production environment
-   export WEBHOOK_HMAC_SECRET="$(openssl rand -hex 32)"
-   systemctl restart iln-notifications
-   ```
-3. **Apply Domain Blocklist for SSRF Mitigation**:
-   Update `BLOCKED_DOMAINS` to reject private IP ranges (`10.0.0.0/8`, `192.168.0.0/16`, `127.0.0.1`, `metadata.google.internal`):
-   ```env
-   DISALLOWED_WEBHOOK_HOSTS=localhost,127.0.0.1,169.254.169.254,0.0.0.0,::1
-   ```
-4. **Flush Poisoned Job Queue**:
-   Purge pending outbound notification jobs from the queue if spam amplification is detected.
+3. **Rotate a Leaked Webhook Secret**:
+   Webhook secrets are per subscription (`webhook_secret`), not a global `WEBHOOK_HMAC_SECRET`. Ask the integrator to unsubscribe (`DELETE /unsubscribe`) and subscribe again with a new secret; deliveries are signed `X-ILN-Signature: sha256=<hex>` using the stored secret.
+4. **Check the WebSocket Token**:
+   `NOTIFICATIONS_WS_AUTH_TOKEN` must be set in production. When it is unset the server falls back to a built-in default token (gap TM-3.5b), so treat an unset variable as an exposed feed and restart with a new value.
+5. **Dead-Letter Handling**:
+   Review failed jobs through the [Notification reliability operator workflow](./runbooks/notification-reliability.md#dead-letter-operator-workflow) before replaying anything.
 
 ---
 
@@ -327,6 +320,68 @@ As validated during the multi-service outage game-day (`docs/game-days/2026-09-m
    - Restart Oracle service with warm cache.
    - Un-toggle feature flags once health checks pass (`200 OK`).
 
+### Scenario G: Chain Halt or Stellar RPC Outage
+
+**Prerequisites**: IR-1, IR-2, IR-3, IR-4 in the [prerequisites table](#7-incident-prerequisites-machine-checked).
+
+| Case | Behaviour | Operator action |
+| --- | --- | --- |
+| Normal | Cursor advances, `/health` `lastSync` is recent, `iln_cursor_age_seconds` stays low. | None. |
+| Failed | Primary RPC times out; the indexer tries `RPC_FALLBACK_URLS` in order and counts `iln_rpc_failovers_total`. | Confirm on a second provider with `getLatestLedger` before declaring a halt. |
+| Repeated | If every endpoint fails, polling retries each cycle; the cursor does not move. | Do not restart in a loop: a restart does not change the chain. |
+| Stale | `lastSync` ages while the chain is halted. Dashboards show frozen state, not wrong state. | Tell integrators that data is stale; on-chain state is authoritative and unchanged. |
+| Interrupted | Chain resumes: events are ingested only once `CONFIRMATION_DEPTH` ledgers behind the tip. If the tip comes back lower than the cursor, the poller rolls back and re-scans. | Watch `iln_reorg_rollbacks_total`; follow [Indexer Reorg Reconciliation](./runbooks/indexer-reorg-reconciliation.md) if a fork decision is quarantined. |
+
+No funds are at risk from an indexer-side halt. Signing and submission need a working RPC: the SDK fails over between endpoints it is configured with.
+
+---
+
+### Scenario H: Indexer Gap (Missed Ledgers or Events)
+
+**Prerequisites**: IR-5, IR-6, IR-7, IR-8.
+
+| Case | Behaviour | Operator action |
+| --- | --- | --- |
+| Normal | Event application and cursor update are one transaction; replays are idempotent. | None. |
+| Failed | An event that cannot be applied goes to the dead-letter queue (`iln_dlq_entries`). | Inspect the DLQ before resyncing; do not delete it. |
+| Repeated | Replaying a ledger range produces no duplicate rows (`iln_duplicate_events_total` counts skips). | Safe to re-run a roll back and re-scan. |
+| Stale | Hourly reconciliation compares derived invoice state with the chain; a mismatch is the signal for a gap. | Roll back to a ledger before the gap per [Cursor Divergence Recovery](./indexer/cursor-divergence-recovery.md#option-b-manual-cursor-reset--re-sync). Never call `setCursorLedger` to rewind: monotonicity refuses it. |
+| Interrupted | A crash mid-rollback is resumed from the stored fork decision; after `MAX_REORG_RECOVERY_ATTEMPTS` it is quarantined and the poller falls back safely. | Review `reorg_quarantine` before restarting repeatedly. |
+
+`START_LEDGER` only applies to an empty database; on a populated one it is ignored. The shipped `ILNIndexerLedgerSequenceGapDetected` alert watches metrics the indexer does not export, so it cannot fire today (gap IR-6).
+
+---
+
+### Scenario I: Oracle Outage
+
+**Prerequisites**: IR-9, IR-10, IR-11, IR-12.
+
+| Case | Behaviour | Operator action |
+| --- | --- | --- |
+| Normal | Verdicts come from the primary source; `oracle_source_health_state` is 0 (healthy). | None. |
+| Failed | The source tracker fails over to the configured fallback (`ORACLE_INDEXER_FALLBACK_URL`, `ORACLE_REPUTATION_FALLBACK_RPC_URL`); a failing KYB provider yields fail-closed verdicts. | Follow the [Oracle source failover runbook](./oracle-source-failover-runbook.md). Do not restart to chase a degraded source. |
+| Repeated | Flapping is damped by anti-flapping rules; `OracleFailoverChurn` fires. | Fix the source, not the service. |
+| Stale | Stale data is rejected (`rejected-stale-data`) after `ORACLE_MAX_ORACLE_AGE_MS`. | Check indexer lag (Scenario G/H). |
+| Interrupted | Redis loss degrades to recomputation; latency rises. | Restore the cache; see `OracleCacheHitRateLow`. |
+
+Disabling oracle checks in the frontend (`NEXT_PUBLIC_ORACLE_ENABLED=false`) removes a protection and needs the Security lead's approval; that flag lives in the frontend repository and is not verified here.
+
+---
+
+### Scenario J: Contract Pause
+
+**Prerequisites**: IR-13, IR-14, IR-15.
+
+| Case | Behaviour | Operator action |
+| --- | --- | --- |
+| Normal | Admin multisig calls `pause()`; funding-path calls return `ContractPaused` (#26) before touching state. | Verify with a simulated `fund_invoice`, as in the [rehearsal](./emergency-pause-rehearsal.md). |
+| Failed | A non-admin `pause()` is rejected by the network. | Escalate to the admin quorum. |
+| Repeated | `pause()` on a paused contract succeeds. | Safe to retry. |
+| Stale | Nothing in this repository alerts on a pause (gap IR-14); indexer and notification state can lag it. | Confirm on-chain, then tell integrators the pause is active. |
+| Interrupted | Pause is preserved across an in-place upgrade; only the admin can `unpause()`. | Recovery needs the quorum; record who and when. |
+
+The contract source is in `ILN-Smart-Contract`; pause authority is an external assumption (AA-1).
+
 ---
 
 ## 4. Post-Incident Review & Cross-Repo Sync
@@ -343,10 +398,41 @@ Following containment of any SEV-1 or SEV-2 incident:
 
 ## 5. Related Incident Response Runbooks
 
-- **Smart Contract Security & Reentrancy Policy**: [`backend/docs/security.md`](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract/blob/main/docs/security.md)
-- **Frontend Incident Response Runbook**: [`frontend/docs/incident-response.md`](https://github.com/Invoice-Liquidity-Network/ILN-Frontend/blob/main/docs/incident-response.md)
+- **Smart Contract Security & Reentrancy Policy**: [ILN-Smart-Contract `docs/security.md`](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract/blob/main/docs/security.md)
+- **Frontend Incident Response Runbook**: [ILN-Frontend `docs/incident-response.md`](https://github.com/Invoice-Liquidity-Network/ILN-Frontend/blob/main/docs/incident-response.md)
 - **Multi-Service Outage Game-Day Report**: [`docs/game-days/2026-09-multi-service-outage-game-day.md`](./game-days/2026-09-multi-service-outage-game-day.md)
 - **Repository Security Policy**: [`SECURITY.md`](../SECURITY.md)
 - **Protocol Threat Model**: [`docs/threat-model.md`](./threat-model.md)
 - **Security Guide**: [`docs/security-guide.md`](./security-guide.md)
 
+---
+
+## 6. Rehearsal Status and Residual Risk
+
+- **Verified mechanically**: every prerequisite below is checked against the repository by `node scripts/check-security-ops-docs.mjs` (CI: [Security Docs workflow](../.github/workflows/security-docs.yml)). The check proves the control exists and is tested; it does not prove an operator can run the procedure.
+- **Not rehearsed live**: no chain-halt, indexer-gap or contract-pause game-day has been run against these scenarios. The closest records are the [multi-service outage game day](./game-days/2026-09-multi-service-outage-game-day.md), the [RPC node outage drill](./game-days/2026-09-rpc-node-outage-drill.md) and the [pause rehearsal](./emergency-pause-rehearsal.md). Scheduling the missing drills is a maintainer decision.
+- **Open gaps**: IR-4, IR-6, IR-14 and IR-15 below have no working alert today; detection depends on someone watching `/health` and `/metrics`.
+- **Assumed, not verified**: frontend flags (`NEXT_PUBLIC_*`) and contract behaviour live in other repositories (AA-1, AA-2 in the [Threat Model](./threat-model.md#9-assumptions-that-require-external-audit-or-maintainer-decision)). Example commands assume systemd unit names `iln-indexer` and `iln-notifications`; with Docker Compose use the service names instead.
+
+## 7. Incident Prerequisites (machine-checked)
+
+<!-- prerequisites:begin -->
+| ID | Scenario | Prerequisite | Status | Evidence | Owner |
+|---|---|---|---|---|---|
+| IR-1 | G | Indexer reads from ordered RPC fallbacks | enforced | `indexer/src/rpc.ts#RPC_FALLBACK_URLS`, `indexer/tests/rpc-failover.test.ts` | @Invoice-Liquidity-Network/indexer-team |
+| IR-2 | G | Events are ingested only past the confirmation depth; a lower tip rolls back | enforced | `indexer/src/policy.ts#export class CanonicalConfirmationPolicy`, `indexer/tests/confirmation-depth.test.ts`, `indexer/tests/reorg-idempotency.test.ts` | @Invoice-Liquidity-Network/indexer-team |
+| IR-3 | G | Staleness is visible: `/health` `lastSync` and `iln_cursor_age_seconds` | enforced | `indexer/src/api.ts#lastSync`, `indexer/src/metrics.ts#iln_cursor_age_seconds`, `indexer/tests/api.test.ts#lastSync`, `indexer/tests/health-metrics.test.ts` | @Invoice-Liquidity-Network/indexer-team |
+| IR-4 | G | An alert fires when the cursor stalls or the chain halts | gap | — | @Invoice-Liquidity-Network/indexer-team |
+| IR-5 | H | Event application is idempotent and crash-safe | enforced | `indexer/src/poller.ts#rollbackToLedger(`, `indexer/tests/reorg-idempotency.test.ts`, `indexer/tests/poller.test.ts` | @Invoice-Liquidity-Network/indexer-team |
+| IR-6 | H | A ledger-gap alert fires from metrics the indexer exports (shipped rule reads `stellar_soroban_latest_ledger`, which nothing exports) | gap | — | @Invoice-Liquidity-Network/indexer-team |
+| IR-7 | H | Events that cannot be applied are kept in a dead-letter queue | enforced | `indexer/src/dlq.ts`, `indexer/tests/dlq.test.ts` | @Invoice-Liquidity-Network/indexer-team |
+| IR-8 | H | A manual rollback path exists and monotonicity blocks unsafe rewinds | enforced | `indexer/src/db.ts#Cursor monotonicity violation`, `indexer/tests/cursor-monotonicity.test.ts`, `docs/indexer/cursor-divergence-recovery.md#Option B: Manual Cursor Reset & Re-sync` | @Invoice-Liquidity-Network/indexer-team |
+| IR-9 | I | Oracle fails over between sources and alerts on it | enforced | `oracle-service/src/sourceFailover.ts#export class SourceHealthTracker`, `oracle-service/src/sourceFailover.test.ts`, `monitoring/prometheus/oracle-service-alerts.yml#OracleSourceUnavailable` | @Invoice-Liquidity-Network/protocol-team |
+| IR-10 | I | KYB provider failure fails closed | enforced | `oracle-service/src/kybFailClosed.test.ts`, `docs/oracle-source-failover-runbook.md#1.6 KYB Provider Fail-Closed Hardening (#1233)` | @Invoice-Liquidity-Network/protocol-team |
+| IR-11 | I | A poisoned verdict can be invalidated per payer | enforced | `oracle-service/src/index.ts#/v1/cache/invalidate`, `oracle-service/src/indexRoutes.test.ts#cache/invalidate` | @Invoice-Liquidity-Network/protocol-team |
+| IR-12 | I | Oracle alerts link to a runbook heading | enforced | `scripts/check-alert-runbook-links.mjs`, `scripts/__tests__/check-alert-runbook-links.test.mjs`, `monitoring/prometheus/oracle-service-alerts.yml#runbook_url` | @Invoice-Liquidity-Network/protocol-team |
+| IR-13 | J | Pause and unpause are admin-only and were rehearsed on testnet (contract source is external) | external | [ILN-Smart-Contract](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract); record `docs/emergency-pause-rehearsal.md#Rehearsal results (2026-08-26)` | @Invoice-Liquidity-Network/protocol-team |
+| IR-14 | J | A pause raises an alert (same gap as SEC-P3 in `docs/security.md`) | gap | — | @Invoice-Liquidity-Network/indexer-team |
+| IR-15 | J | The funding circuit-breaker metric is exported (same gap as SEC-P4) | gap | — | @Invoice-Liquidity-Network/protocol-team |
+| IR-16 | all | Escalation contacts and ownership are recorded | enforced | `docs/incident-ownership-matrix.md`, `ops/on-call-checklist.json`, `scripts/__tests__/on-call-escalation-handoff.test.mjs` | @Invoice-Liquidity-Network/security-lead |
+<!-- prerequisites:end -->
