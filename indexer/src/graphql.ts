@@ -25,10 +25,14 @@ import {
 } from './db';
 import { pubsub, LEGACY_INVOICE_CREATED, LEGACY_INVOICE_UPDATED } from './graphql/pubsub';
 import type { Invoice, ILNEvent } from './types';
+import { U64IDScalar } from './graphql/u64Id';
 
 // ─── GraphQL schema ───────────────────────────────────────────────────────────
 
 export const typeDefs = /* GraphQL */ `
+  """Exact unsigned 64-bit invoice identifier, serialized as a decimal string."""
+  scalar U64ID
+
   enum InvoiceStatus {
     Pending
     Funded
@@ -37,7 +41,7 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Invoice {
-    id: Int!
+    id: U64ID!
     freelancer: String!
     payer: String!
     amount: String!
@@ -68,7 +72,7 @@ export const typeDefs = /* GraphQL */ `
   type Event {
     eventId: String!
     eventType: String!
-    invoiceId: Int!
+    invoiceId: U64ID!
     ledger: Int!
     ledgerClosedAt: String!
     createdAt: Int!
@@ -110,7 +114,7 @@ export const typeDefs = /* GraphQL */ `
 
   type Query {
     health: HealthStatus!
-    invoice(id: Int!): Invoice
+    invoice(id: U64ID!): Invoice
     invoices(
       status: InvoiceStatus
       freelancer: String
@@ -119,7 +123,7 @@ export const typeDefs = /* GraphQL */ `
       first: Int
       after: String
     ): InvoiceConnection!
-    events(invoiceId: Int): [Event!]!
+    events(invoiceId: U64ID): [Event!]!
     protocolStats: ProtocolStats!
     lpStats(address: String!): LPStats!
     freelancerStats(address: String!): FreelancerStats!
@@ -138,6 +142,8 @@ export const typeDefs = /* GraphQL */ `
 const startTime = Date.now();
 
 const resolvers = {
+  U64ID: U64IDScalar,
+
   // Map snake_case DB fields to camelCase GraphQL fields
   Invoice: {
     dueDate: (i: Invoice) => i.due_date,
@@ -172,7 +178,7 @@ const resolvers = {
       };
     },
 
-    invoice: (_: unknown, { id }: { id: number }) => {
+    invoice: (_: unknown, { id }: { id: string }) => {
       return getInvoiceById(id) ?? null;
     },
 
@@ -215,7 +221,7 @@ const resolvers = {
       };
     },
 
-    events: (_: unknown, { invoiceId }: { invoiceId?: number | null }, context: GraphQLRequestContext) => {
+    events: (_: unknown, { invoiceId }: { invoiceId?: string | null }, context: GraphQLRequestContext) => {
       const events = getEvents(invoiceId ?? undefined);
       // Unfiltered `events` is capped at EVENTS_UNFILTERED_CAP rows by the
       // query in db.ts. Say so instead of returning a silently short list.

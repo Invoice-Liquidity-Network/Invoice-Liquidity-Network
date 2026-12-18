@@ -45,7 +45,7 @@ export async function processEvent(event: rpc.Api.EventResponse): Promise<void> 
   }
 
   // ── Decode invoice_id from value ──────────────────────────────────────────
-  const invoiceId = Number(scValToNative(event.value) as bigint);
+  const invoiceId = scValToNative(event.value) as bigint;
 
   const ilnEvent: ILNEvent = {
     event_id: event.id,

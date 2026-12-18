@@ -1,6 +1,30 @@
 import '@testing-library/jest-dom/vitest';
 import { vi } from 'vitest';
 
+// jsdom may expose a throwing Storage implementation when the test URL has no origin.
+let storageAvailable = true;
+try {
+  localStorage.getItem('__iln_storage_probe__');
+} catch {
+  storageAvailable = false;
+}
+if (!storageAvailable) {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    writable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, String(value)),
+      removeItem: (key: string) => values.delete(key),
+      clear: () => values.clear(),
+      key: (index: number) => Array.from(values.keys())[index] ?? null,
+      get length() {
+        return values.size;
+      },
+    },
+  });
+}
+
 class MockEventSource {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;

@@ -1,6 +1,7 @@
 import { withFilter } from 'graphql-subscriptions';
 import { getInvoiceById, getProtocolStats, queryInvoicesPaginated } from '../db';
 import type { Invoice, ILNEvent } from '../types';
+import { U64IDScalar } from './u64Id';
 import {
   pubsub,
   INVOICE_UPDATED,
@@ -19,7 +20,7 @@ interface InvoicesArgs {
 }
 
 export interface InvoiceUpdatedArgs {
-  id?: number;
+  id?: string | number | bigint;
   status?: string;
   freelancer?: string;
   payer?: string;
@@ -27,7 +28,7 @@ export interface InvoiceUpdatedArgs {
 }
 
 export interface EventStreamArgs {
-  invoiceId?: number;
+  invoiceId?: string | number | bigint;
   eventType?: string;
 }
 
@@ -53,7 +54,7 @@ export function filterInvoiceUpdated(
   variables: InvoiceUpdatedArgs
 ): boolean {
   const inv = payload.invoiceUpdated;
-  if (variables.id !== undefined && inv.id !== variables.id) return false;
+  if (variables.id !== undefined && String(inv.id) !== String(variables.id)) return false;
   if (variables.status && inv.status !== variables.status) return false;
   if (variables.freelancer && inv.freelancer !== variables.freelancer) return false;
   if (variables.payer && inv.payer !== variables.payer) return false;
@@ -66,18 +67,25 @@ export function filterEventStream(
   variables: EventStreamArgs
 ): boolean {
   const ev = payload.eventStream;
-  if (variables.invoiceId !== undefined && ev.invoice_id !== variables.invoiceId) return false;
+  if (
+    variables.invoiceId !== undefined &&
+    String(ev.invoice_id) !== String(variables.invoiceId)
+  ) {
+    return false;
+  }
   if (variables.eventType && ev.event_type !== variables.eventType) return false;
   return true;
 }
 
 export const resolvers = {
+  U64ID: U64IDScalar,
+
   Invoice: invoiceFieldResolvers,
 
   ILNEvent: ilnEventFieldResolvers,
 
   Query: {
-    invoice(_: unknown, { id }: { id: number }) {
+    invoice(_: unknown, { id }: { id: string }) {
       return getInvoiceById(id) ?? null;
     },
 

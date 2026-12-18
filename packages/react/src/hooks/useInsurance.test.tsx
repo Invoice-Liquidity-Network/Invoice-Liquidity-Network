@@ -70,7 +70,7 @@ describe('useLPCoverage', () => {
     await vi.waitFor(() => {
       expect(result.current.isLoading).toBe(false);
     });
-    expect(result.current.error).toEqual(testError);
+    await vi.waitFor(() => expect(result.current.error).toEqual(testError));
   });
 });
 
@@ -170,7 +170,7 @@ describe('useEnroll', () => {
         .enroll({ lp: LP_ADDRESS, coverageAmount: 1_000_000_000n, premiumRateBps: 500 })
         .catch(() => {});
     });
-    expect(result.current.error).toEqual(testError);
+    await vi.waitFor(() => expect(result.current.error).toEqual(testError));
   });
 });
 
