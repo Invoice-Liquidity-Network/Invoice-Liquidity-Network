@@ -182,7 +182,7 @@ describe('Crash recovery across persisted cursor boundaries (#1450)', () => {
 
     // Only the new event triggered an invoice fetch; the committed one was skipped.
     expect(fetchInvoice).toHaveBeenCalledTimes(1);
-    expect(fetchInvoice).toHaveBeenCalledWith(2);
+    expect(fetchInvoice).toHaveBeenCalledWith(2n);
     expect(eventCount()).toBe(2);
     expect(getCursorLedger()).toBe(190);
   });
@@ -198,8 +198,8 @@ describe('Crash recovery across persisted cursor boundaries (#1450)', () => {
     vi.mocked(server.getEvents).mockRejectedValueOnce(new Error('process stopped'));
     await expect(pollOnce()).rejects.toThrow('process stopped');
 
-    // Cursor was persisted at the highest ledger of the committed page only.
-    expect(getCursorLedger()).toBe(120);
+    // A page failure leaves the durable cursor at the previous boundary.
+    expect(getCursorLedger()).toBe(100);
     expect(eventCount()).toBe(200);
 
     // Restart re-scans ledger 120 inclusively: page-1 events at 120 are

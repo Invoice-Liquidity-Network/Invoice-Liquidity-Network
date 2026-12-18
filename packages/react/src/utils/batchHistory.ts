@@ -16,14 +16,15 @@ export interface BatchHistoryEntry {
 
 const STORAGE_KEY = 'iln-batch-history';
 const MAX_ENTRIES = 50;
+let memoryHistory: BatchHistoryEntry[] = [];
 
 export function loadBatchHistory(): BatchHistoryEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as BatchHistoryEntry[]) : [];
+    return raw ? (JSON.parse(raw) as BatchHistoryEntry[]) : memoryHistory;
   } catch {
-    return [];
+    return memoryHistory;
   }
 }
 
@@ -35,18 +36,22 @@ export function saveBatchEntry(entry: BatchHistoryEntry): void {
     if (history.length > MAX_ENTRIES) {
       history.length = MAX_ENTRIES;
     }
+    memoryHistory = history;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
   } catch {
-    // Storage unavailable
+    if (memoryHistory[0]?.id !== entry.id) {
+      memoryHistory = [entry, ...memoryHistory].slice(0, MAX_ENTRIES);
+    }
   }
 }
 
 export function clearBatchHistory(): void {
   if (typeof window === 'undefined') return;
   try {
+    memoryHistory = [];
     localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // ignore
+    memoryHistory = [];
   }
 }
 

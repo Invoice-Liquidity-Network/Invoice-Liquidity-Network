@@ -171,10 +171,118 @@ describe("useBatchSubmitInvoice", () => {
       wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper>,
     });
 
-    const promise = act(async () => {
-      const p = result.current.submitBatch(validInvoices);
-      expect(result.current.batchProgress!.invoices.every((i) => i.status === "submitting")).toBe(true);
-      await p;
+    let promise!: Promise<BatchResult>;
+    act(() => {
+      promise = result.current.submitBatch(validInvoices);
     });
+    expect(result.current.batchProgress!.invoices.every((i) => i.status === "submitting")).toBe(true);
+    await act(async () => {
+      await promise;
+    });
+  });
+
+  it("retry maps a failed middle invoice back to the original index", async () => {
+    const threeInvoices = [
+      validInvoices[0],
+      validInvoices[1],
+      { ...validInvoices[0], payer: "GTHIRD" },
+    ];
+    const firstResult: BatchResult = {
+      success: false,
+      results: [
+        { index: 0, success: true, invoiceId: 10n },
+        { index: 1, success: false, error: "Insufficient balance" },
+        { index: 2, success: true, invoiceId: 30n },
+      ],
+      totalFee: 500n,
+    };
+    const retryResult: BatchResult = {
+      success: true,
+      results: [{ index: 0, success: true, invoiceId: 20n }],
+      totalFee: 500n,
+    };
+    const batchSubmitInvoices = vi
+      .fn()
+      .mockResolvedValueOnce(firstResult)
+      .mockResolvedValueOnce(retryResult);
+    const mockClient = createMockILNClient({ batchSubmitInvoices });
+    const { result } = renderHook(() => useBatchSubmitInvoice(), {
+      wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper>,
+    });
+
+    await act(async () => {
+      await result.current.submitBatch(threeInvoices);
+    });
+    await act(async () => {
+      await result.current.retryFailed();
+    });
+
+    expect(result.current.batchProgress!.totalCount).toBe(3);
+    expect(result.current.batchProgress!.invoices.map((inv) => inv.status)).toEqual([
+      "success",
+      "success",
+      "success",
+    ]);
+    expect(result.current.batchProgress!.invoices.map((inv) => inv.invoiceId)).toEqual([
+      10n,
+      20n,
+      30n,
+    ]);
+  });
+
+  it("rejects a second submit while a batch is pending", async () => {
+    let resolveFirst!: (result: BatchResult) => void;
+    const mockClient = createMockILNClient({
+      batchSubmitInvoices: vi.fn().mockImplementation(
+        () => new Promise<BatchResult>((resolve) => { resolveFirst = resolve; }),
+      ),
+    });
+    const { result } = renderHook(() => useBatchSubmitInvoice(), {
+      wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper>,
+    });
+
+    let firstPromise!: Promise<BatchResult>;
+    act(() => {
+      firstPromise = result.current.submitBatch(validInvoices);
+    });
+    await vi.waitFor(() => {
+      expect(typeof resolveFirst).toBe('function');
+    });
+    await act(async () => {
+      await expect(result.current.submitBatch(validInvoices)).rejects.toThrow(
+        "A batch submission is already in progress",
+      );
+      resolveFirst(allSuccessResult);
+      await firstPromise;
+    });
+  });
+
+  it("reset during a pending batch ignores the late result", async () => {
+    let resolveFirst!: (result: BatchResult) => void;
+    const mockClient = createMockILNClient({
+      batchSubmitInvoices: vi.fn().mockImplementation(
+        () => new Promise<BatchResult>((resolve) => { resolveFirst = resolve; }),
+      ),
+    });
+    const { result } = renderHook(() => useBatchSubmitInvoice(), {
+      wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper>,
+    });
+
+    let firstPromise!: Promise<BatchResult>;
+    act(() => {
+      firstPromise = result.current.submitBatch(validInvoices);
+    });
+    await vi.waitFor(() => {
+      expect(typeof resolveFirst).toBe('function');
+    });
+    act(() => {
+      result.current.reset();
+    });
+    await act(async () => {
+      resolveFirst(allSuccessResult);
+      await firstPromise;
+    });
+
+    expect(result.current.batchProgress).toBeNull();
   });
 });

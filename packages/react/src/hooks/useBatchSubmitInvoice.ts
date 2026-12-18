@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useILNClient } from '../context';
 import type { BatchResult, BatchSubmitParams } from '@iln/sdk';
@@ -92,6 +92,8 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
   const client = useILNClient();
   const queryClient = useQueryClient();
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
+  const activeBatchRef = useRef(false);
+  const batchGenerationRef = useRef(0);
 
   const {
     mutateAsync,
@@ -117,7 +119,12 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
       if (invoices.length > 10) {
         throw new Error('Maximum 10 invoices per batch');
       }
+      if (activeBatchRef.current) {
+        throw new Error('A batch submission is already in progress');
+      }
 
+      activeBatchRef.current = true;
+      const generation = ++batchGenerationRef.current;
       const progress = createInitialProgress(invoices);
       progress.invoices = progress.invoices.map((inv) => ({
         ...inv,
@@ -140,6 +147,7 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
       try {
         batchResult = await mutateAsync(params);
       } catch (err) {
+        if (batchGenerationRef.current !== generation) throw err;
         setBatchProgress((prev) => {
           if (!prev) return prev;
           let p = prev;
@@ -151,9 +159,11 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
           }
           return p;
         });
+        activeBatchRef.current = false;
         throw err;
       }
 
+      if (batchGenerationRef.current !== generation) return batchResult;
       setBatchProgress((prev) => {
         if (!prev) return prev;
         let p = prev;
@@ -174,16 +184,25 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
         return p;
       });
 
+      activeBatchRef.current = false;
       return batchResult;
     },
     [mutateAsync]
   );
 
   const retryFailed = useCallback(async (): Promise<void> => {
+    const currentProgress = batchProgress;
+    if (!currentProgress) return;
+    if (activeBatchRef.current) return;
+
+    const failed = currentProgress.invoices.filter((inv) => inv.status === 'failed');
+    if (failed.length === 0) return;
+
+    activeBatchRef.current = true;
+    const generation = batchGenerationRef.current;
+
     setBatchProgress((prev) => {
-      if (!prev) return prev;
-      const failed = prev.invoices.filter((inv) => inv.status === 'failed');
-      if (failed.length === 0) return prev;
+      if (!prev || batchGenerationRef.current !== generation) return prev;
       let p = prev;
       for (const inv of failed) {
         p = updateProgress(p, inv.index, {
@@ -193,12 +212,6 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
       }
       return p;
     });
-
-    const currentProgress = batchProgress;
-    if (!currentProgress) return;
-
-    const failed = currentProgress.invoices.filter((inv) => inv.status === 'failed');
-    if (failed.length === 0) return;
 
     const freelancer = failed[0].payer.startsWith('G') ? failed[0].payer : 'G';
 
@@ -211,7 +224,16 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
     }));
 
     try {
-      const result = await submitBatch(failedInputs);
+      const result = await mutateAsync({
+        invoices: failedInputs.map((inv) => ({
+          freelancer: inv.freelancer,
+          payer: inv.payer,
+          amount: inv.amount,
+          dueDate: inv.dueDate,
+          discountRate: inv.discountRate,
+        })),
+      });
+      if (batchGenerationRef.current !== generation) return;
       setBatchProgress((prev) => {
         if (!prev) return prev;
         let p = prev;
@@ -227,12 +249,29 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
         }
         return p;
       });
-    } catch {
-      // submitBatch already updates state on error
+    } catch (err) {
+      if (batchGenerationRef.current !== generation) return;
+      setBatchProgress((prev) => {
+        if (!prev) return prev;
+        let p = prev;
+        for (const inv of failed) {
+          p = updateProgress(p, inv.index, {
+            status: 'failed',
+            error: err instanceof Error ? err.message : 'Submission failed',
+          });
+        }
+        return p;
+      });
+    } finally {
+      if (batchGenerationRef.current === generation) {
+        activeBatchRef.current = false;
+      }
     }
-  }, [batchProgress, submitBatch]);
+  }, [batchProgress, mutateAsync]);
 
   const reset = useCallback((): void => {
+    batchGenerationRef.current += 1;
+    activeBatchRef.current = false;
     setBatchProgress(null);
     resetMutation();
   }, [resetMutation]);

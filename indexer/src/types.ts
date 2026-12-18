@@ -27,7 +27,7 @@ export type InvoiceStatus =
  * like `token`, `amountFunded`, `submitterReputation`, etc.
  */
 export interface Invoice {
-  id: number;
+  id: bigint | number;
   freelancer: string;
   payer: string;
   /** Full invoice value in stroops (1 USDC = 10_000_000). Stored as string. */
@@ -52,7 +52,7 @@ export interface ILNEvent {
   /** Unique Soroban event ID  (e.g. "0000001234-0-0"). Used for deduplication. */
   event_id: string;
   event_type: ILNEventType;
-  invoice_id: number;
+  invoice_id: bigint | number;
   ledger: number;
   /** ISO 8601 timestamp of ledger close. */
   ledger_closed_at: string;

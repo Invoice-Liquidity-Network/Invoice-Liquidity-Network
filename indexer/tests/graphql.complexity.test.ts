@@ -65,7 +65,7 @@ describe('GraphQL over HTTP (#1444)', () => {
     upsertInvoice(invoice(1));
     const res = await post('{ invoice(id: 1) { id amount status } protocolStats { totalInvoices } }');
     expect(res.status).toBe(200);
-    expect(res.body.data.invoice).toEqual({ id: 1, amount: '1000', status: 'Pending' });
+    expect(res.body.data.invoice).toEqual({ id: '1', amount: '1000', status: 'Pending' });
     expect(res.body.data.protocolStats.totalInvoices).toBe(1);
   });
 
@@ -182,7 +182,7 @@ describe('GraphQL pagination invariants (#1444)', () => {
       expect(pageInfo.endCursor).toBe(edges[edges.length - 1].cursor);
       after = pageInfo.endCursor;
     }
-    expect(seen).toEqual([1, 2, 3, 4, 5]);
+    expect(seen).toEqual(['1', '2', '3', '4', '5']);
   });
 
   it.each(['0', '-5'])('rejects first: %s instead of crashing or returning every row', async (first) => {

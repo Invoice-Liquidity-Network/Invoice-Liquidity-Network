@@ -1,6 +1,9 @@
 export const typeDefs = `#graphql
+  """Exact unsigned 64-bit invoice identifier, serialized as a decimal string."""
+  scalar U64ID
+
   type Invoice {
-    id: Int!
+    id: U64ID!
     freelancer: String!
     payer: String!
     amount: String!
@@ -30,7 +33,7 @@ export const typeDefs = `#graphql
   type ILNEvent {
     eventId: String!
     eventType: ILNEventType!
-    invoiceId: Int!
+    invoiceId: U64ID!
     ledger: Int!
     ledgerClosedAt: String!
     createdAt: Int!
@@ -50,7 +53,7 @@ export const typeDefs = `#graphql
   }
 
   type Query {
-    invoice(id: Int!): Invoice
+    invoice(id: U64ID!): Invoice
     invoices(
       status: InvoiceStatus
       freelancer: String
@@ -64,7 +67,7 @@ export const typeDefs = `#graphql
 
   type Subscription {
     invoiceUpdated(
-      id: Int
+      id: U64ID
       status: InvoiceStatus
       freelancer: String
       payer: String
@@ -72,7 +75,7 @@ export const typeDefs = `#graphql
     ): Invoice!
 
     eventStream(
-      invoiceId: Int
+      invoiceId: U64ID
       eventType: ILNEventType
     ): ILNEvent!
   }
