@@ -32,6 +32,28 @@ function delay(ms = 80): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Largest invoice ID the contract can allocate (u64). */
+const MAX_INVOICE_ID = (1n << 64n) - 1n;
+
+/**
+ * Copies an invoice so callers cannot mutate stored state through it.
+ * Arrays and byte buffers are copied; bigint and other scalar values are kept
+ * as they are, so bigint fields keep their type and value.
+ */
+function cloneInvoice(invoice: Invoice): Invoice {
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(invoice)) {
+    if (Array.isArray(value)) {
+      copy[key] = [...value];
+    } else if (ArrayBuffer.isView(value)) {
+      copy[key] = (value as unknown as { slice(): unknown }).slice();
+    } else {
+      copy[key] = value;
+    }
+  }
+  return copy as unknown as Invoice;
+}
+
 // ─── MockInvoiceClient ────────────────────────────────────────────────────────
 
 /**
@@ -73,7 +95,7 @@ export class MockInvoiceClient implements InvoiceClient {
     latencyMs?: number;
   }) {
     const seedInvoices = options?.invoices ?? SEED_INVOICES;
-    this.invoices = new Map(seedInvoices.map((inv) => [inv.id, { ...inv }]));
+    this.invoices = new Map(seedInvoices.map((inv) => [inv.id, cloneInvoice(inv)]));
     this.reputation = options?.reputation ?? new Map(SEED_REPUTATION);
     this.balances = options?.balances ?? new Map(SEED_BALANCES);
     this.allowances = options?.allowances ?? new Map(SEED_ALLOWANCES);
@@ -93,12 +115,12 @@ export class MockInvoiceClient implements InvoiceClient {
     if (!invoice) {
       throw new Error(`Invoice ${id} not found`);
     }
-    return { ...invoice };
+    return cloneInvoice(invoice);
   }
 
   async getAllInvoices(): Promise<Invoice[]> {
     await delay();
-    return [...this.invoices.values()].map((inv) => ({ ...inv }));
+    return [...this.invoices.values()].map((inv) => cloneInvoice(inv));
   }
 
   // ─── Read: tokens ───────────────────────────────────────────────────────────
@@ -163,7 +185,7 @@ export class MockInvoiceClient implements InvoiceClient {
   async submitInvoice(args: SubmitInvoiceArgs): Promise<SubmittedInvoiceResult> {
     await delay(150);
 
-    const nextId = BigInt(this.invoices.size + 1);
+    const nextId = this.nextInvoiceId();
     const invoice: Invoice = {
       id: nextId,
       freelancer: args.freelancer,
@@ -298,12 +320,27 @@ export class MockInvoiceClient implements InvoiceClient {
 
   // ─── Internal helpers ───────────────────────────────────────────────────────
 
+  /**
+   * Next unused ID: one above the largest existing key. Seeds may be sparse,
+   * so the map size cannot be used. An empty store starts at 1.
+   */
+  private nextInvoiceId(): bigint {
+    let max = 0n;
+    for (const id of this.invoices.keys()) {
+      if (id > max) max = id;
+    }
+    if (max >= MAX_INVOICE_ID) {
+      throw new Error('No invoice IDs left to allocate');
+    }
+    return max + 1n;
+  }
+
   private requireInvoice(id: bigint): Invoice {
     const invoice = this.invoices.get(id);
     if (!invoice) {
       throw new Error(`Invoice ${id} not found`);
     }
-    return { ...invoice };
+    return cloneInvoice(invoice);
   }
 
   private assertStatus(invoice: Invoice, expected: InvoiceStatus, action: string): void {
