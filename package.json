@@ -64,6 +64,8 @@
     "test:malware": "node --test scripts/__tests__/malware-indicators.test.mjs",
     "check:security-docs": "node scripts/check-security-docs.mjs",
     "test:security-docs": "node --test scripts/__tests__/security-docs.test.mjs",
+    "check:security-ops-docs": "node scripts/check-security-ops-docs.mjs",
+    "test:security-ops-docs": "node --test scripts/__tests__/security-ops-docs.test.mjs",
     "syncpack:check": "syncpack list-mismatches",
     "validate:packages": "node scripts/validate-packages.mjs",
     "check-monorepo-map": "node scripts/check-monorepo-map.mjs",

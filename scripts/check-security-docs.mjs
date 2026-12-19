@@ -40,6 +40,7 @@ if (jsonArg === '--json') {
   console.log(
     `Security docs: ${s.mitigationRows} mitigations (${s.enforced} enforced, ${s.external} external, ` +
       `${s.gaps} owned gaps), ${s.claims} claims, ${s.pathsChecked} paths, ` +
+      `${s.surfaces} deployed surfaces, ${s.auditAssumptions} audit assumptions (${s.auditOpen} open), ` +
       `security headers in ${s.headerServices} services.`
   );
   console.log(

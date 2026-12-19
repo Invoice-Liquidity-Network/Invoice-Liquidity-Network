@@ -68,11 +68,11 @@ const incompleteMigrationChecklist = `# Docs Setup
 // is otherwise complete.
 const REQUIRED_CATEGORY_ROWS = (evidence = '../evidence.md') => `| External security audit | Independent audit of contracts | Security lead | Done | [Audit](${evidence}) |\n| Multi-sig admin configured | Signer quorum for admin keys | Governance lead | Done | [Signer](${evidence}) |\n| Contract upgrade path tested | Upgrade path and circuit breaker drill | Protocol lead | Done | [Contract](${evidence}) |\n| Monitoring configured | Health checks for RPC and indexer | Infrastructure lead | Done | [Health](${evidence}) |\n| Mainnet deployment dry run | Dry run with rollback notes recorded | Release lead | Done | [Rollback](${evidence}) |`;
 
-const fixture = (reviewed = '2026-10-19', status = 'Done', signoff = 'Signed', reviewer = 'Independent reviewer', evidence = '../evidence.md') => `# Checklist\n\nChecklist owner: Release lead\nLast reviewed: ${reviewed}\nFreshness window: 30 days\n\n| Item | Description | Owner | Status | Link |\n| --- | --- | --- | --- | --- |\n| Launch runbook | Verify launch procedure | Release lead | ${status} | [Runbook](${evidence}) |\n${REQUIRED_CATEGORY_ROWS()}\n\n| Role | Maintainer | Signature | Date |\n| --- | --- | --- | --- |\n| Release | Maintainer | Confirmed | 2026-10-19 |\n\n| Role | Reviewer | Relationship | Sign-off | Date |\n| --- | --- | --- | --- |\n| Release | ${reviewer} | Independent | ${signoff} | 2026-10-19 |\n`;
+const fixture = (reviewed = '2026-10-19', status = 'Done', signoff = 'Signed', reviewer = 'Independent reviewer', evidence = '../evidence.md') => `# Checklist\n\nChecklist owner: Release lead\nLast reviewed: ${reviewed}\nFreshness window: 30 days\n\n| Item | Description | Owner | Status | Link |\n| --- | --- | --- | --- | --- |\n| Launch runbook | Verify launch procedure | Release lead | ${status} | [Runbook](${evidence}) |\n${REQUIRED_CATEGORY_ROWS()}\n\n| Role | Maintainer | Signature | Date | Evidence |\n| --- | --- | --- | --- | --- |\n| Release | Maintainer | Confirmed | 2026-10-19 | [Evidence](../evidence.md) |\n\n| Role | Reviewer | Relationship | Sign-off | Date | Evidence |\n| --- | --- | --- | --- | --- | --- |\n| Release | ${reviewer} | Independent | ${signoff} | 2026-10-19 | [Review](../evidence.md) |\n`;
 
 // A checklist with only the freeform "Launch runbook" row — none of the
 // required evidence categories are represented at all.
-const fixtureMissingCategories = (evidence = '../evidence.md') => `# Checklist\n\nChecklist owner: Release lead\nLast reviewed: 2026-10-19\nFreshness window: 30 days\n\n| Item | Description | Owner | Status | Link |\n| --- | --- | --- | --- | --- |\n| Launch runbook | Verify launch procedure | Release lead | Done | [Runbook](${evidence}) |\n\n| Role | Maintainer | Signature | Date |\n| --- | --- | --- | --- |\n| Release | Maintainer | Confirmed | 2026-10-19 |\n\n| Role | Reviewer | Relationship | Sign-off | Date |\n| --- | --- | --- | --- |\n| Release | Independent reviewer | Independent | Signed | 2026-10-19 |\n`;
+const fixtureMissingCategories = (evidence = '../evidence.md') => `# Checklist\n\nChecklist owner: Release lead\nLast reviewed: 2026-10-19\nFreshness window: 30 days\n\n| Item | Description | Owner | Status | Link |\n| --- | --- | --- | --- | --- |\n| Launch runbook | Verify launch procedure | Release lead | Done | [Runbook](${evidence}) |\n\n| Role | Maintainer | Signature | Date | Evidence |\n| --- | --- | --- | --- | --- |\n| Release | Maintainer | Confirmed | 2026-10-19 | [Evidence](../evidence.md) |\n\n| Role | Reviewer | Relationship | Sign-off | Date | Evidence |\n| --- | --- | --- | --- | --- | --- |\n| Release | Independent reviewer | Independent | Signed | 2026-10-19 | [Review](../evidence.md) | [Review](../evidence.md) |\n`;
 
 function run(content, extraArgs = [], migrationChecklist = completeMigrationChecklist) {
   fs.writeFileSync(fixturePath, content);
@@ -181,6 +181,57 @@ describe('mainnet launch readiness control', () => {
       );
       assert.equal(result.status, 1);
       assert.match(result.stdout, /no item covering required[\s\S]*?audit/);
+    });
+  });
+  describe('evidence for every launch gate (issue #1523)', () => {
+    const withFinal = (lines) => `${fixture()}\n## Final Coordinated Cross-Repo Sign-off\n\n${lines}\n`;
+    const errorsOf = (content, args = []) => JSON.parse(run(content, args).stdout).errors;
+
+    it('passes when every checked final approval cites existing evidence', () => {
+      const result = run(withFinal('- [x] **Security Readiness**: audited. [Evidence](../evidence.md)'));
+      assert.equal(result.status, 0, result.stdout);
+    });
+
+    it('fails a checked approval with no evidence link or a dead one', () => {
+      assert.match(errorsOf(withFinal('- [x] **Contracts**: done.')).join('\n'), /checked but cites no evidence link/);
+      assert.match(errorsOf(withFinal('- [x] **Contracts**: done. [E](../gone.md)')).join('\n'), /evidence path does not exist/);
+    });
+
+    it('blocks an unchecked security or rollback approval even outside rehearsal', () => {
+      assert.match(errorsOf(withFinal('- [ ] **Rollback plan**: pending')).join('\n'), /approval "Rollback plan" is unchecked/);
+      assert.match(errorsOf(withFinal('- [ ] **Security audit**: pending')).join('\n'), /unchecked/);
+    });
+
+    it('lets other unchecked approvals through validation but blocks them in rehearsal', () => {
+      assert.equal(run(withFinal('- [ ] **Community**: pending')).status, 0);
+      assert.match(errorsOf(withFinal('- [ ] **Community**: pending'), ['--rehearsal']).join('\n'), /unchecked/);
+    });
+
+    it('fails a maintainer or reviewer sign-off without evidence', () => {
+      const noMaintainerEvidence = fixture().replace('| Confirmed | 2026-10-19 | [Evidence](../evidence.md) |', '| Confirmed | 2026-10-19 | n/a |');
+      assert.match(errorsOf(noMaintainerEvidence).join('\n'), /maintainer sign-off "Release" has no evidence link/);
+      const noReviewerEvidence = fixture().replace('| Signed | 2026-10-19 | [Review](../evidence.md) |', '| Signed | 2026-10-19 | none |');
+      assert.match(errorsOf(noReviewerEvidence).join('\n'), /reviewer sign-off "Release" has no evidence link/);
+    });
+
+    it('fails a sign-off table that lost its Evidence column', () => {
+      const stripped = fixture().replace(/ \| Evidence \|/g, ' |').replace(/ \| --- \|\n/g, ' |\n');
+      assert.match(errorsOf(stripped).join('\n'), /table has no Evidence column/);
+    });
+
+    it('fails a row without a verification artifact when the column exists', () => {
+      const content = fixture()
+        .replace('| Item | Description | Owner | Status | Link |\n| --- | --- | --- | --- | --- |', '| Item | Description | Owner | Status | Link | Verification artifact |\n| --- | --- | --- | --- | --- | --- |')
+        .replace('| Launch runbook | Verify launch procedure | Release lead | Done | [Runbook](../evidence.md) |', '| Launch runbook | Verify launch procedure | Release lead | Done | [Runbook](../evidence.md) | none |');
+      assert.match(errorsOf(content).join('\n'), /no verification artifact link/);
+    });
+
+    it('the real checklist passes validation and its rehearsal stays blocked until approvals exist', () => {
+      const real = spawnSync(process.execPath, [script, '--as-of', '2026-12-17'], { cwd: root, encoding: 'utf8' });
+      assert.equal(real.status, 0, real.stdout);
+      const rehearsal = spawnSync(process.execPath, [script, '--rehearsal', '--as-of', '2026-12-17'], { cwd: root, encoding: 'utf8' });
+      assert.equal(rehearsal.status, 1);
+      assert.match(rehearsal.stdout, /reviewer sign-off is not Signed/);
     });
   });
 });
