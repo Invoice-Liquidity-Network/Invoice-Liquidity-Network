@@ -154,6 +154,15 @@ function getActionDescription(proposal: GovernanceProposal): string {
 
 // ─── Discord Notifications ────────────────────────────────────────────────────
 
+/**
+ * Generate Stellar Expert explorer URL for the governance contract.
+ * Since Stellar Expert does not support proposal-specific event URLs,
+ * this returns an honest contract-level link to the events page.
+ */
+function getExplorerUrl(contractId: string, network: 'testnet' | 'mainnet' = 'testnet'): string {
+  return `https://stellar.expert/explorer/${network}/contract/${encodeURIComponent(contractId)}#events`;
+}
+
 async function sendDiscordNotification(
   proposal: GovernanceProposal,
   config: GovernanceConfig
@@ -162,6 +171,7 @@ async function sendDiscordNotification(
   const actionDesc = getActionDescription(proposal);
   const votingDeadlineDate = new Date(proposal.votingEnd * 1000);
   const proposalUrl = `${config.frontendBaseUrl}/governance/proposal/${proposal.id}`;
+  const explorerUrl = getExplorerUrl(config.contractId);
 
   const embed = {
     title: `🔔 New Governance Proposal: ${actionType}`,
@@ -218,6 +228,12 @@ async function sendDiscordNotification(
             label: 'View Proposal',
             style: 5,
             url: proposalUrl,
+          },
+          {
+            type: 2,
+            label: 'View on Explorer',
+            style: 5,
+            url: explorerUrl,
           },
         ],
       },
