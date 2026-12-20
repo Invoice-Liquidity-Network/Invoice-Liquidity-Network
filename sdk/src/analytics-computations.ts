@@ -34,6 +34,20 @@ export interface HistoricalPerformance {
   avgDaysToSettlement: number;
 }
 
+/**
+ * Per-token payment volume (#1673).
+ *
+ * `totalVolume` on `HistoricalPerformance` sums amounts across token
+ * denominations as if they were fungible — a 1 XLM payment and a
+ * 1 USDC payment report as 2. That's meaningless; charts need the
+ * breakdown by `tokenCode` so the UI never adds unrelated units.
+ */
+export interface TokenVolume {
+  tokenCode: string;
+  totalAmount: bigint;
+  count: number;
+}
+
 export interface ComparisonResult {
   metric: string;
   valueA: number | bigint;
@@ -201,6 +215,39 @@ export function calculateHistoricalPerformance(
         ? settlementDays.reduce((a, b) => a + b, 0) / settlementDays.length
         : 0,
   };
+}
+
+/**
+ * Group payment events by token denomination and sum amounts within
+ * each group (#1673). Mixing denominations into a single scalar is
+ * never a correct aggregation — a 1 XLM payment and a 1 USDC payment
+ * are not 2 of anything — so this returns one row per token.
+ *
+ * Events without a `tokenCode` are grouped under `"unknown"` rather
+ * than dropped, so a historical dataset missing the tag still shows
+ * up in a chart with a clearly-labelled "needs backfill" bucket.
+ * Result rows are sorted by `tokenCode` so callers that render
+ * tables get stable ordering across runs.
+ */
+export function calculatePaymentVolumeByToken(
+  events: ReadonlyArray<{ type: string; amount: bigint; tokenCode?: string }>,
+): TokenVolume[] {
+  const byToken = new Map<string, { totalAmount: bigint; count: number }>();
+  for (const event of events) {
+    if (event.type !== 'paid') continue;
+    const key = event.tokenCode?.trim() || 'unknown';
+    const current = byToken.get(key) ?? { totalAmount: 0n, count: 0 };
+    current.totalAmount += event.amount;
+    current.count += 1;
+    byToken.set(key, current);
+  }
+  return [...byToken.entries()]
+    .map(([tokenCode, agg]) => ({
+      tokenCode,
+      totalAmount: agg.totalAmount,
+      count: agg.count,
+    }))
+    .sort((a, b) => (a.tokenCode < b.tokenCode ? -1 : a.tokenCode > b.tokenCode ? 1 : 0));
 }
 
 export function compareMetrics(
