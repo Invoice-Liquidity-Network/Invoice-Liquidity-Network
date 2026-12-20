@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  REQUIRED_SURFACES,
   RULES,
   checkSecurityDocs,
   extractTable,
@@ -36,10 +37,20 @@ export async function createOracleApp() {
 }
 `;
 
+const surfaceRow = (i, source, threats = 'TM-1.1') =>
+  `| DS-${i} | Surface ${i} | \`${source}\` | public | ${threats} |`;
+const DEFAULT_SURFACES = REQUIRED_SURFACES.map((s, i) => surfaceRow(i + 1, s));
+const DEFAULT_ASSUMPTIONS = [
+  '| AA-1 | Contracts are audited elsewhere | @org/protocol | open |',
+  '| AA-2 | Frontend CSP is enforced elsewhere | @org/frontend | open |',
+];
+
 function threatModel({
   rows = DEFAULT_ROWS,
   sections = '### 1.1 Dependencies\n\n### 2.1 Framing\n',
   extra = '',
+  surfaces = DEFAULT_SURFACES,
+  assumptions = DEFAULT_ASSUMPTIONS,
 } = {}) {
   return `# Threat Model
 
@@ -51,6 +62,18 @@ ${extra}
 |---|---|---|---|---|
 ${rows.join('\n')}
 <!-- mitigations:end -->
+
+<!-- surfaces:begin -->
+| ID | Surface | Source of truth | Exposure | Threat rows |
+|---|---|---|---|---|
+${surfaces.join('\n')}
+<!-- surfaces:end -->
+
+<!-- audit-assumptions:begin -->
+| ID | Assumption | Decision owner | State |
+|---|---|---|---|
+${assumptions.join('\n')}
+<!-- audit-assumptions:end -->
 `;
 }
 
@@ -78,7 +101,7 @@ const DEFAULT_CLAIMS = [
   '| Releases use provenance | `.github/workflows/release.yml#--provenance` |',
 ];
 
-const mdx = (md) => md.replace(/<!-- (\w+):(begin|end) -->/g, '{/* $1:$2 */}');
+const mdx = (md) => md.replace(/<!-- ([\w-]+):(begin|end) -->/g, '{/* $1:$2 */}');
 
 let root;
 
@@ -105,6 +128,10 @@ beforeEach(() => {
   write('indexer/src/securityHeaders.ts', HEADERS);
   write('oracle-service/src/securityHeaders.ts', HEADERS);
   write('indexer/src/api.ts', INDEXER_API);
+  for (const s of REQUIRED_SURFACES) {
+    if (s !== 'indexer/src/api.ts') write(/\.\w+$/.test(s) ? s : `${s}/index.ts`, 'x');
+  }
+  write('docs/evidence/external-security-audit.json', JSON.stringify({ status: 'pending' }));
   write('oracle-service/src/index.ts', ORACLE_INDEX);
   writeDocs();
 });
@@ -300,6 +327,66 @@ describe('claims, paths, headers, ports', () => {
     );
     rmSync(join(root, 'packages/docs/content/security/security-guide.mdx'));
     assert.deepEqual(rules(), [RULES.PORT_DRIFT, RULES.PORT_DRIFT]);
+  });
+});
+
+describe('deployed surfaces and external-audit assumptions (#1521)', () => {
+  const setAudit = (status) =>
+    write('docs/evidence/external-security-audit.json', JSON.stringify({ status }));
+  const withTm = (opts) => writeDocs({ tm: threatModel(opts) });
+
+  test('success: open assumptions while the audit is pending, surfaces counted', () => {
+    const { findings, summary } = checkSecurityDocs(root);
+    assert.deepEqual(findings, []);
+    assert.equal(summary.surfaces, REQUIRED_SURFACES.length);
+    assert.equal(summary.auditOpen, 2);
+  });
+
+  test('closing assumptions is allowed once the audit manifest is complete', () => {
+    setAudit('complete');
+    withTm({ assumptions: ['| AA-1 | Contracts are audited | @org/protocol | closed |'] });
+    assert.deepEqual(rules(), []);
+  });
+
+  test('adversarial: an assumption marked closed while the audit is still pending', () => {
+    withTm({ assumptions: ['| AA-1 | Contracts are audited | @org/protocol | closed |'] });
+    const result = checkSecurityDocs(root);
+    assert.deepEqual(result.findings.map((f) => f.rule), [RULES.AUDIT]);
+    assert.match(result.findings[0].message, /not complete/);
+  });
+
+  test('a deployable component dropped from the inventory', () => {
+    withTm({ surfaces: DEFAULT_SURFACES.slice(1) });
+    const result = checkSecurityDocs(root);
+    assert.deepEqual(result.findings.map((f) => f.rule), [RULES.SURFACE]);
+    assert.match(result.findings[0].message, /indexer\/src\/api\.ts/);
+  });
+
+  test('a surface whose source vanished and one citing a threat row that does not exist', () => {
+    withTm({
+      surfaces: [
+        ...DEFAULT_SURFACES.slice(0, -1),
+        surfaceRow(7, '.github/workflows', 'TM-9.9'),
+        surfaceRow(8, 'workers/gone/worker.ts'),
+      ],
+    });
+    // the vanished source is reported by the surface check and as a dead path
+    assert.deepEqual(rules(), [RULES.DEAD_PATH, RULES.SURFACE, RULES.SURFACE]);
+  });
+
+  test('a surface with no threat row, and assumptions without owner or valid state', () => {
+    withTm({
+      surfaces: [...DEFAULT_SURFACES.slice(0, -1), surfaceRow(7, '.github/workflows', 'none')],
+      assumptions: ['| AA-1 | x | nobody | open |', '| AA-2 | y | @org/a | maybe |'],
+    });
+    assert.deepEqual(rules(), [RULES.SURFACE, RULES.AUDIT, RULES.AUDIT]);
+  });
+
+  test('missing audit manifest and missing tables fail closed', () => {
+    rmSync(join(root, 'docs/evidence/external-security-audit.json'));
+    assert.ok(rules().includes(RULES.AUDIT));
+    writeDocs({ tm: '# Threat Model\n' });
+    assert.ok(rules().includes(RULES.SURFACE));
   });
 });
 

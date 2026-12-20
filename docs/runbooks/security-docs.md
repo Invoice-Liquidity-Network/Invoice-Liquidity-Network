@@ -33,6 +33,22 @@ implementation files that never existed, a missing `contracts/audits/`, no
 evidence or claims tables, no security headers in any service, no canonical
 port); **0** after.
 
+### Deployed surfaces and audit assumptions (#1521)
+
+| Rule | Fails when |
+|---|---|
+| `surface-drift` | A deployable component (indexer, oracle, notifications, analytics worker, SDK, CLI, workflows) is missing from the threat model's surface inventory, a listed source no longer exists, or a surface cites no existing `TM-` row |
+| `audit-assumption` | An assumption has no owner or a state other than `open`/`closed`, is `closed` while `docs/evidence/external-security-audit.json` is not `complete`, or the manifest is missing |
+
+### Security page and incident runbook (#1522, #1524)
+
+`scripts/check-security-ops-docs.mjs` applies the same enforced/external/gap rules to `docs/security.md` (`controls` table: disclosure, emergency pause, upgrades) and `docs/incident-response.md` (`prerequisites` table), and additionally fails on `topic-uncovered` (a required topic has no row), `scenario-missing` (chain halt, oracle outage, indexer gap or contract pause has no scenario), `unknown-prerequisite` (a scenario cites an `IR-` row that does not exist), `unknown-env-var` and `unknown-route` (a command uses a setting or HTTP route no service has; `NEXT_PUBLIC_*` frontend flags are exempt), and `dead-path`.
+
+```bash
+node scripts/check-security-ops-docs.mjs
+node --test scripts/__tests__/security-ops-docs.test.mjs
+```
+
 ## Run it
 
 ```bash
