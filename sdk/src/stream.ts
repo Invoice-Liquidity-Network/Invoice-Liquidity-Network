@@ -43,6 +43,11 @@ export class SSEStream {
   private reconnectDelay = 1000;
   private readonly maxDelay = 30000;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  // Last paging token observed by the client (#1672). Sent as
+  // `Last-Event-ID` on every (re)open so the server replays events
+  // that were emitted between the previous disconnect and this
+  // reconnect — a plain reconnect would silently skip them.
+  private lastEventId: string | null = null;
 
   /**
    * Create a new SSE stream connection.
@@ -66,10 +71,17 @@ export class SSEStream {
       ? `${this.url}&accept=text/event-stream`
       : `${this.url}?accept=text/event-stream`;
 
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    // Resume from the last delivered paging token (#1672). The SSE
+    // spec says the server MAY use `Last-Event-ID` to pick the
+    // replay cursor; Stellar's RPC does, so forwarding this header
+    // is what closes the gap on reconnect.
+    if (this.lastEventId !== null) headers['Last-Event-ID'] = this.lastEventId;
+
     globalThis
       .fetch(sseUrl, {
         signal: this.controller.signal,
-        headers: { Accept: 'text/event-stream' },
+        headers,
       })
       .then(async (res) => {
         if (!res.ok || !res.body) {
@@ -105,6 +117,12 @@ export class SSEStream {
                   txHash: (raw.tx_hash as string) ?? '',
                   pagingToken: (raw.paging_token as string) ?? '',
                 };
+
+                // Remember the last token BEFORE handing the event
+                // to the consumer: if the consumer throws, the next
+                // reconnect must still skip past the event we just
+                // read rather than redelivering it forever (#1672).
+                if (ev.pagingToken !== '') this.lastEventId = ev.pagingToken;
 
                 await this.onEvent(ev);
               } catch (err) {
