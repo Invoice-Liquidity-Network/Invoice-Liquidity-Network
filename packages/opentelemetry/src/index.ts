@@ -62,6 +62,16 @@ export interface ILNInstrumentationOptions {
 }
 
 /**
+ * Redacts Stellar secret keys, Bearer authentication tokens, and long raw Base64 XDR payloads.
+ */
+export function redactSensitiveString(value: string): string {
+  return value
+    .replace(STELLAR_SECRET_KEY_REGEX, '[REDACTED_SECRET_KEY]')
+    .replace(BEARER_TOKEN_REGEX, 'Bearer [REDACTED_AUTH_TOKEN]')
+    .replace(RAW_XDR_REGEX, '[REDACTED_XDR_PAYLOAD]');
+}
+
+/**
  * Sanitizes an error message by scrubbing secret keys, auth tokens, and long raw XDR payloads.
  */
 export function sanitizeErrorMessage(
@@ -74,10 +84,7 @@ export function sanitizeErrorMessage(
     return message.length > maxLength ? `${message.slice(0, maxLength)}... [TRUNCATED]` : message;
   }
 
-  let sanitized = message
-    .replace(STELLAR_SECRET_KEY_REGEX, '[REDACTED_SECRET_KEY]')
-    .replace(BEARER_TOKEN_REGEX, 'Bearer [REDACTED_AUTH_TOKEN]')
-    .replace(RAW_XDR_REGEX, '[REDACTED_XDR_PAYLOAD]');
+  let sanitized = redactSensitiveString(message);
 
   if (sanitized.length > maxLength) {
     sanitized = `${sanitized.slice(0, maxLength)}... [TRUNCATED]`;
@@ -87,16 +94,19 @@ export function sanitizeErrorMessage(
 }
 
 /**
- * Sanitizes an attribute value to ensure OpenTelemetry type safety (string, number, boolean).
+ * Sanitizes an attribute value to ensure OpenTelemetry type safety (string, number, boolean)
+ * and optionally redacts sensitive patterns (Stellar secret keys, Bearer tokens, raw XDR).
  */
-export function sanitizeAttributeValue(value: unknown): string | number | boolean | null {
+export function sanitizeAttributeValue(
+  value: unknown,
+  redact = true
+): string | number | boolean | null {
   if (value === null || value === undefined) return null;
   if (typeof value === 'boolean' || typeof value === 'number') return value;
   if (typeof value === 'bigint') return String(value);
-  if (typeof value === 'string') {
-    return value.replace(STELLAR_SECRET_KEY_REGEX, '[REDACTED_SECRET_KEY]');
-  }
-  return String(value);
+
+  const stringValue = typeof value === 'string' ? value : String(value);
+  return redact ? redactSensitiveString(stringValue) : stringValue;
 }
 
 export class ILNInstrumentation {
@@ -151,7 +161,7 @@ export class ILNInstrumentation {
       value = this.options.customRedactor(key, value);
     }
 
-    const sanitized = sanitizeAttributeValue(value);
+    const sanitized = sanitizeAttributeValue(value, this.options.redactSensitiveData);
     if (sanitized !== null) {
       span.setAttribute(key, sanitized);
     }
