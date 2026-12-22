@@ -113,7 +113,10 @@ export interface DeltaBoundsKey {
 }
 
 /** One source's independent reading of the same signal. `ok` is false when the
- * source failed or returned nothing usable — a failed source never confirms. */
+ * source failed or returned nothing usable — a failed or malformed source
+ * never confirms. Multiple entries sharing the same normalized `source`
+ * identity are deduplicated so one provider never counts more than once toward
+ * quorum (extends #1052). */
 export interface SourceConfirmation {
   source: string;
   value: number;
@@ -209,12 +212,9 @@ export class DeltaBoundsGuard {
       return { decision: 'publish' };
     }
 
-    const confirming = sourceConfirmations.filter(
-      (c) => c.ok && this.agreesWith(c.value, proposedValue)
-    );
-    const confirmingSources = confirming.map((c) => c.source);
+    const confirmingSources = this.collectConfirmingSources(sourceConfirmations, proposedValue);
 
-    if (confirming.length >= boundConfig.quorumSize) {
+    if (confirmingSources.length >= boundConfig.quorumSize) {
       this.published.set(id, proposedValue);
       this.totalQuorumPublished += 1;
       return { decision: 'publish-quorum', delta, bound, confirmingSources };
@@ -237,7 +237,7 @@ export class DeltaBoundsGuard {
       proposedValue,
       delta,
       bound,
-      confirmingSources,
+      confirmingSources: [...confirmingSources],
       heldAtMs: nowMs,
     };
     this.held.push(held);
@@ -252,7 +252,7 @@ export class DeltaBoundsGuard {
       heldId: held.id,
       delta,
       bound,
-      confirmingSources,
+      confirmingSources: [...confirmingSources],
     };
   }
 
@@ -263,7 +263,10 @@ export class DeltaBoundsGuard {
 
   /** Pending over-bound updates awaiting human review, oldest first. */
   getHeldUpdates(): HeldDeltaUpdate[] {
-    return this.held.map((update) => ({ ...update }));
+    return this.held.map((update) => ({
+      ...update,
+      confirmingSources: [...update.confirmingSources],
+    }));
   }
 
   getStats(): DeltaBoundsStats {
@@ -297,7 +300,49 @@ export class DeltaBoundsGuard {
       this.published.set(key, update.lastPublishedValue);
       this.rejected += 1;
     }
-    return { ...update };
+    return {
+      ...update,
+      confirmingSources: [...update.confirmingSources],
+    };
+  }
+
+  /**
+   * Deduplicate confirming providers deterministically by normalized `source`
+   * identity (preserving first-seen order). Failed, blank-source, non-finite,
+   * and out-of-tolerance entries are excluded.
+   */
+  private collectConfirmingSources(
+    sourceConfirmations: SourceConfirmation[],
+    proposedValue: number
+  ): string[] {
+    const seen = new Set<string>();
+    const confirmingSources: string[] = [];
+
+    for (const confirmation of sourceConfirmations) {
+      if (!confirmation || confirmation.ok !== true) {
+        continue;
+      }
+      if (typeof confirmation.source !== 'string') {
+        continue;
+      }
+      const sourceId = confirmation.source.trim();
+      if (sourceId.length === 0) {
+        continue;
+      }
+      if (!Number.isFinite(confirmation.value)) {
+        continue;
+      }
+      if (!this.agreesWith(confirmation.value, proposedValue)) {
+        continue;
+      }
+      if (seen.has(sourceId)) {
+        continue;
+      }
+      seen.add(sourceId);
+      confirmingSources.push(sourceId);
+    }
+
+    return confirmingSources;
   }
 
   private agreesWith(sourceValue: number, proposedValue: number): boolean {

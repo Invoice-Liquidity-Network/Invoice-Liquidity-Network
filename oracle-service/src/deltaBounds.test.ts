@@ -148,6 +148,121 @@ describe('DeltaBoundsGuard', () => {
     expect(decision.decision).toBe('hold');
   });
 
+  it('does not allow repeated entries from one provider to satisfy a quorum of two', () => {
+    const guard = new DeltaBoundsGuard();
+    guard.assess(composite, 20, [], NOW);
+
+    const decision = guard.assess(
+      composite,
+      90,
+      confirmations(['history', 90, true], ['history', 92, true], [' history ', 88, true]),
+      NOW
+    );
+
+    expect(decision.decision).toBe('hold');
+    if (decision.decision !== 'hold') return;
+    expect(decision.confirmingSources).toEqual(['history']);
+    expect(guard.lastPublishedValue(composite)).toBe(20);
+    expect(guard.getStats().totalQuorumPublished).toBe(0);
+    expect(guard.getHeldUpdates()[0].confirmingSources).toEqual(['history']);
+  });
+
+  it('deduplicates confirmingSources while still publishing when two distinct sources agree', () => {
+    const guard = new DeltaBoundsGuard();
+    guard.assess(composite, 20, [], NOW);
+
+    const decision = guard.assess(
+      composite,
+      90,
+      confirmations(
+        ['history', 90, true],
+        ['history', 91, true],
+        ['reputation', 88, true],
+        ['reputation', 92, true],
+        ['external', 40, true],
+        ['kyb', 90, false]
+      ),
+      NOW
+    );
+
+    expect(decision).toEqual({
+      decision: 'publish-quorum',
+      delta: 70,
+      bound: 25,
+      confirmingSources: ['history', 'reputation'],
+    });
+    expect(guard.lastPublishedValue(composite)).toBe(90);
+    expect(guard.getStats().totalQuorumPublished).toBe(1);
+  });
+
+  it('ignores malformed confirmations with blank source IDs or non-finite values', () => {
+    const guard = new DeltaBoundsGuard();
+    guard.assess(composite, 20, [], NOW);
+
+    const decision = guard.assess(
+      composite,
+      90,
+      confirmations(
+        ['', 90, true],
+        ['   ', 90, true],
+        ['reputation', Number.NaN, true],
+        ['external', Number.POSITIVE_INFINITY, true],
+        ['history', 90, true]
+      ),
+      NOW
+    );
+
+    expect(decision.decision).toBe('hold');
+    if (decision.decision !== 'hold') return;
+    expect(decision.confirmingSources).toEqual(['history']);
+  });
+
+  it('does not count distinct sources whose readings fall outside agreement tolerance', () => {
+    const guard = new DeltaBoundsGuard();
+    guard.assess(composite, 20, [], NOW);
+
+    // 25% of 90 is 22.5, so valid range is [67.5, 112.5]; 60 and 120 are outside.
+    const decision = guard.assess(
+      composite,
+      90,
+      confirmations(['history', 90, true], ['reputation', 60, true], ['external', 120, true]),
+      NOW
+    );
+
+    expect(decision.decision).toBe('hold');
+    if (decision.decision !== 'hold') return;
+    expect(decision.confirmingSources).toEqual(['history']);
+  });
+
+  it('follows the documented rule for single-source and quorum-one configurations', () => {
+    const config = defaultDeltaBoundsConfig();
+    config.bounds['composite-trust'].quorumSize = 1;
+    const guard = new DeltaBoundsGuard(config);
+    guard.assess(composite, 20, [], NOW);
+
+    // Failed source still cannot satisfy quorum 1.
+    const failed = guard.assess(composite, 90, confirmations(['history', 90, false]), NOW);
+    expect(failed.decision).toBe('hold');
+    if (failed.decision === 'hold') {
+      expect(failed.confirmingSources).toEqual([]);
+    }
+
+    // One distinct agreeing source (even if duplicated) satisfies quorum 1 with unique IDs.
+    const confirmed = guard.assess(
+      composite,
+      90,
+      confirmations(['history', 90, true], ['history', 91, true]),
+      NOW
+    );
+    expect(confirmed).toEqual({
+      decision: 'publish-quorum',
+      delta: 70,
+      bound: 25,
+      confirmingSources: ['history'],
+    });
+    expect(guard.lastPublishedValue(composite)).toBe(90);
+  });
+
   it('holds an extreme single-source spike: alerts, freezes, never drops', () => {
     const guard = new DeltaBoundsGuard();
     guard.assess(composite, 20, [], NOW);
