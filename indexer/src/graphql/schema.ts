@@ -18,9 +18,14 @@ export const typeDefs = `#graphql
 
   enum InvoiceStatus {
     Pending
+    PartiallyFunded
     Funded
     Paid
     Defaulted
+    Appealed
+    Disputed
+    Expired
+    Cancelled
   }
 
   enum ILNEventType {

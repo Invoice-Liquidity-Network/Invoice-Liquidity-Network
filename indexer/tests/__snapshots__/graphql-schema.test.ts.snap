@@ -22,9 +22,14 @@ type Invoice {
 
 enum InvoiceStatus {
   Pending
+  PartiallyFunded
   Funded
   Paid
   Defaulted
+  Appealed
+  Disputed
+  Expired
+  Cancelled
 }
 
 enum ILNEventType {
@@ -76,9 +81,14 @@ scalar U64ID
 
 enum InvoiceStatus {
   Pending
+  PartiallyFunded
   Funded
   Paid
   Defaulted
+  Appealed
+  Disputed
+  Expired
+  Cancelled
 }
 
 type Invoice {

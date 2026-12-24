@@ -35,9 +35,14 @@ export const typeDefs = /* GraphQL */ `
 
   enum InvoiceStatus {
     Pending
+    PartiallyFunded
     Funded
     Paid
     Defaulted
+    Appealed
+    Disputed
+    Expired
+    Cancelled
   }
 
   type Invoice {
