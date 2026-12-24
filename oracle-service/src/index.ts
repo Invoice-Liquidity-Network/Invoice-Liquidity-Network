@@ -75,8 +75,10 @@ interface RateLimitStore {
 // Tracks per-IP patterns that indicate automated abuse: rapid-fire requests,
 // credential-stuffing signatures (many distinct payer addresses in short
 // windows), and sustained high-volume traffic.
-interface AbuseTracker {
-  /** Distinct payer addresses seen from this IP in the current window. */
+export interface AbuseTracker {
+  /** Start timestamp (ms) of the current fixed payer-diversity window. */
+  diversityWindowStart: number;
+  /** Distinct payer addresses seen from this IP in the current fixed window. */
   distinctPayers: Set<string>;
   /** Rolling count of 429 responses served to this IP. */
   consecutive429s: number;
@@ -84,41 +86,87 @@ interface AbuseTracker {
   lastSeen: number;
 }
 
-const BLOCK_DURATION_MS = 5 * 60 * 1000; // 5 minutes
-const MAX_DISTINCT_PAYERS_PER_WINDOW = 50;
-const SUSPICIOUS_VELOCITY_MS = 100; // <100ms between requests is suspicious
+export const BLOCK_DURATION_MS = 5 * 60 * 1000; // 5 minutes
+export const PAYER_DIVERSITY_WINDOW_MS = DEFAULT_RATE_LIMIT_WINDOW_MS; // 1-minute fixed window
+export const MAX_DISTINCT_PAYERS_PER_WINDOW = 50;
+export const SUSPICIOUS_VELOCITY_MS = 100; // <100ms between requests is suspicious
 
 /** Per-service abuse state, owned by one `createRateLimitMiddleware` closure. */
-interface AbuseState {
+export interface AbuseState {
   trackers: Map<string, AbuseTracker>;
   /** IPs that have been flagged by abuse detection. Blocked for BLOCK_DURATION_MS. */
   blockedUntil: Map<string, number>;
+  /** Timestamp (ms) of the last expired-entry sweep. */
+  lastPrunedAt?: number;
 }
 
-function createAbuseState(): AbuseState {
+export function createAbuseState(): AbuseState {
   return { trackers: new Map(), blockedUntil: new Map() };
 }
 
-function trackAbuse(
+export function pruneExpiredAbuseState(
+  state: AbuseState,
+  now: number,
+  diversityWindowMs: number = PAYER_DIVERSITY_WINDOW_MS
+): void {
+  for (const [ip, expiry] of state.blockedUntil) {
+    if (now >= expiry) state.blockedUntil.delete(ip);
+  }
+  const idleTtlMs = Math.max(diversityWindowMs, BLOCK_DURATION_MS);
+  for (const [ip, tracker] of state.trackers) {
+    if (
+      !state.blockedUntil.has(ip) &&
+      now - tracker.diversityWindowStart >= diversityWindowMs &&
+      now - tracker.lastSeen >= idleTtlMs
+    ) {
+      state.trackers.delete(ip);
+    }
+  }
+  state.lastPrunedAt = now;
+}
+
+export interface TrackAbuseOptions {
+  now?: number;
+  diversityWindowMs?: number;
+}
+
+export function trackAbuse(
   state: AbuseState,
   clientIp: string,
-  payer?: string
+  payer?: string,
+  options: TrackAbuseOptions = {}
 ): { blocked: boolean; reason?: string } {
-  const now = Date.now();
+  const now = options.now ?? Date.now();
+  const diversityWindowMs = options.diversityWindowMs ?? PAYER_DIVERSITY_WINDOW_MS;
 
   // Check if IP is currently blocked.
   const blockedUntil = state.blockedUntil.get(clientIp);
-  if (blockedUntil && now < blockedUntil) {
+  if (blockedUntil !== undefined && now < blockedUntil) {
     return { blocked: true, reason: 'IP temporarily blocked due to abuse pattern' };
   }
-  if (blockedUntil && now >= blockedUntil) {
+  const blockJustExpired = blockedUntil !== undefined && now >= blockedUntil;
+  if (blockJustExpired) {
     state.blockedUntil.delete(clientIp);
+  }
+  if (state.lastPrunedAt === undefined || now - state.lastPrunedAt >= diversityWindowMs) {
+    pruneExpiredAbuseState(state, now, diversityWindowMs);
   }
 
   let tracker = state.trackers.get(clientIp);
   if (!tracker) {
-    tracker = { distinctPayers: new Set(), consecutive429s: 0, lastSeen: now };
+    tracker = {
+      diversityWindowStart: now,
+      distinctPayers: new Set(),
+      consecutive429s: 0,
+      lastSeen: now,
+    };
     state.trackers.set(clientIp, tracker);
+  } else if (
+    now - tracker.diversityWindowStart >= diversityWindowMs ||
+    (blockJustExpired && tracker.distinctPayers.size > MAX_DISTINCT_PAYERS_PER_WINDOW)
+  ) {
+    tracker.distinctPayers.clear();
+    tracker.diversityWindowStart = now;
   }
 
   // Track payer diversity (credential-stuffing indicator).
@@ -145,24 +193,29 @@ function trackAbuse(
   return { blocked: false };
 }
 
-function createRateLimitMiddleware(
+export function createRateLimitMiddleware(
   windowMs: number = DEFAULT_RATE_LIMIT_WINDOW_MS,
   maxRequests: number = DEFAULT_RATE_LIMIT_MAX_REQUESTS,
-  onReject: (code: PayerAuthorizationFailureCode) => void = () => {}
+  onReject: (code: PayerAuthorizationFailureCode) => void = () => {},
+  options: { now?: () => number; payerDiversityWindowMs?: number } = {}
 ) {
   const store = new Map<string, RateLimitStore>();
   // Owned by the middleware instance rather than the module: a process running
   // several services (every vitest file in a worker, for one) must not let one
   // app's block list apply to another's requests.
   const abuse = createAbuseState();
+  const readNow = options.now ?? Date.now;
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const clientIp = (req.ip || req.socket.remoteAddress || 'unknown').toString();
-    const now = Date.now();
+    const now = readNow();
 
     // Abuse-pattern check (runs before rate limiting to catch blocked IPs early).
     const payer = typeof req.body?.payer === 'string' ? req.body.payer : undefined;
-    const abuseCheck = trackAbuse(abuse, clientIp, payer);
+    const abuseCheck = trackAbuse(abuse, clientIp, payer, {
+      now,
+      diversityWindowMs: options.payerDiversityWindowMs,
+    });
     if (abuseCheck.blocked) {
       onReject('PAYER_ABUSE_BLOCKED');
       res.status(429).json(
@@ -207,7 +260,7 @@ async function fetchJson<T>(url: string, timeoutMs: number): Promise<T> {
         Accept: 'application/json',
       },
       signal: createAbortSignal(timeoutMs),
-    } as any),
+    } as any)
   );
 
   if (!response.ok) {
@@ -353,9 +406,7 @@ function parseTimestampParam(value: string): string | null {
  * a year of every publication, so an unbounded page would let one request make
  * the service read the whole dataset into memory.
  */
-function parseAuditQuery(
-  query: Record<string, unknown>
-): AuditQueryParams | { error: string } {
+function parseAuditQuery(query: Record<string, unknown>): AuditQueryParams | { error: string } {
   const params: AuditQueryParams = {};
 
   for (const [name, key] of [
@@ -385,7 +436,9 @@ function parseAuditQuery(
   const invoiceId = query.invoiceId;
   if (invoiceId !== undefined && invoiceId !== '') params.invoiceId = String(invoiceId);
 
-  const limit = Number(query.limit === undefined || query.limit === '' ? AUDIT_MAX_PAGE : query.limit);
+  const limit = Number(
+    query.limit === undefined || query.limit === '' ? AUDIT_MAX_PAGE : query.limit
+  );
   if (!Number.isInteger(limit) || limit < 1 || limit > AUDIT_MAX_PAGE) {
     return { error: `limit must be an integer between 1 and ${AUDIT_MAX_PAGE}` };
   }
@@ -441,8 +494,7 @@ function createDefaultOptions(options: Partial<OracleServiceOptions> = {}): Orac
       options.rateLimitMaxRequests ??
       Number(process.env.ORACLE_RATE_LIMIT_MAX_REQUESTS ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS),
     enableRateLimit: options.enableRateLimit ?? process.env.ORACLE_ENABLE_RATE_LIMIT !== 'false',
-    indexerFallbackUrl:
-      options.indexerFallbackUrl ?? process.env.ORACLE_INDEXER_FALLBACK_URL,
+    indexerFallbackUrl: options.indexerFallbackUrl ?? process.env.ORACLE_INDEXER_FALLBACK_URL,
     reputationFallbackRpcUrl:
       options.reputationFallbackRpcUrl ?? process.env.ORACLE_REPUTATION_FALLBACK_RPC_URL,
     deltaBounds: options.deltaBounds ?? loadDeltaBoundsConfig(),
@@ -743,16 +795,22 @@ export async function createOracleApp(
   // Distributed tracing — W3C traceparent propagation
   app.use(traceMiddleware('oracle-service'));
 
+  app.use(express.json({ limit: '256kb' }));
+
   // Apply rate limiting middleware if enabled
   if (resolved.enableRateLimit) {
     app.use(
-      createRateLimitMiddleware(resolved.rateLimitWindowMs, resolved.rateLimitMaxRequests, (code) =>
-        rejectPayerCheck(code)
+      createRateLimitMiddleware(
+        resolved.rateLimitWindowMs,
+        resolved.rateLimitMaxRequests,
+        (code) => rejectPayerCheck(code),
+        {
+          now: options.now,
+          payerDiversityWindowMs: options.payerDiversityWindowMs,
+        }
       )
     );
   }
-
-  app.use(express.json({ limit: '256kb' }));
 
   app.get('/health', async (_req: Request, res: Response) => {
     res.json({
@@ -943,14 +1001,14 @@ export async function createOracleApp(
       typeof body.payerSignature === 'string'
         ? body.payerSignature
         : typeof body.payer_signature === 'string'
-          ? body.payer_signature
-          : undefined;
+        ? body.payer_signature
+        : undefined;
     const canonicalPayload =
       typeof body.canonicalPayload === 'string'
         ? body.canonicalPayload
         : typeof body.canonical_payload === 'string'
-          ? body.canonical_payload
-          : undefined;
+        ? body.canonical_payload
+        : undefined;
 
     metrics.verificationTotal.inc();
     const start = process.hrtime.bigint();
@@ -1046,9 +1104,7 @@ export async function createOracleApp(
       // #1053: attestation is minted per publication rather than cached with the
       // verdict, so a consumer's replay cache counts publications, not verdicts.
       res.json(
-        signerStore
-          ? { ...response, attestation: attestVerdict(signerStore, response) }
-          : response
+        signerStore ? { ...response, attestation: attestVerdict(signerStore, response) } : response
       );
     } catch (error) {
       healthy = false;
@@ -1079,7 +1135,11 @@ export async function createOracleApp(
     }
   }
 
-  async function sloViolationSnapshot(): Promise<{ fetch: number; aggregate: number; publish: number }> {
+  async function sloViolationSnapshot(): Promise<{
+    fetch: number;
+    aggregate: number;
+    publish: number;
+  }> {
     const counters = [
       metrics.fetchSloViolationsTotal,
       metrics.aggregateSloViolationsTotal,
