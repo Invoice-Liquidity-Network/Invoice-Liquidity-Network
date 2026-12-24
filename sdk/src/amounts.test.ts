@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { BigAmount } from './amounts';
+import { BigAmount, formatAmount } from './amounts';
+
+describe('formatAmount', () => {
+  it('trims trailing fractional zeros', () => {
+    expect(formatAmount(10_000_000n, { decimals: 6 })).toBe('10');
+    expect(formatAmount(1_500_000n, { decimals: 6 })).toBe('1.5');
+  });
+});
 
 describe('BigAmount token identity', () => {
   it('allows anonymous units with matching precision for compatibility', () => {

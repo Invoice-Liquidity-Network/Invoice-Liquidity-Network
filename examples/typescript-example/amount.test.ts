@@ -4,7 +4,7 @@ import { formatUsdcAmount, USDC_TOKEN } from './amount';
 
 describe('typescript example amount formatting', () => {
   it('formats a normal USDC amount readably', () => {
-    expect(formatUsdcAmount(10_000_000n)).toBe('1 USDC');
+    expect(formatUsdcAmount(10_000_000n)).toBe('10 USDC');
   });
 
   it('preserves fractional base units', () => {
