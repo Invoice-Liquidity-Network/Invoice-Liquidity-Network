@@ -309,10 +309,11 @@ export function upsertInvoice(invoice: Omit<Invoice, 'created_at' | 'updated_at'
 }
 
 /** Return a single invoice by ID, or undefined if not found. */
-export function getInvoiceById(id: number): Invoice | undefined {
+export function getInvoiceById(id: bigint | number | string): Invoice | undefined {
   try {
     const end = dbQueryDuration.startTimer();
-    const row = getDb().prepare('SELECT * FROM invoices WHERE id = ?').get(id) as
+    const boundId = typeof id === 'string' ? BigInt(id) : id;
+    const row = getDb().prepare('SELECT * FROM invoices WHERE id = ?').get(boundId) as
       | Invoice
       | undefined;
     end();
@@ -673,12 +674,13 @@ export function getTopLPs(limit: number, period: string): LPStat[] {
 // ─── Event queries ────────────────────────────────────────────────────────────
 
 /** Return events, optionally filtered by invoice_id. */
-export function getEvents(invoiceId?: number): ILNEvent[] {
+export function getEvents(invoiceId?: bigint | number | string): ILNEvent[] {
   const db = getDb();
   if (invoiceId !== undefined) {
+    const boundId = typeof invoiceId === 'string' ? BigInt(invoiceId) : invoiceId;
     return db
       .prepare('SELECT * FROM events WHERE invoice_id = ? ORDER BY ledger ASC')
-      .all(invoiceId) as ILNEvent[];
+      .all(boundId) as ILNEvent[];
   }
   return db.prepare('SELECT * FROM events ORDER BY ledger ASC LIMIT 1000').all() as ILNEvent[];
 }

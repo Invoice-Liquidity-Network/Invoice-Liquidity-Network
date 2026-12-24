@@ -16,14 +16,27 @@ export interface BatchHistoryEntry {
 
 const STORAGE_KEY = 'iln-batch-history';
 const MAX_ENTRIES = 50;
+let memoryHistory: BatchHistoryEntry[] = [];
 
 export function loadBatchHistory(): BatchHistoryEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as BatchHistoryEntry[]) : [];
+    if (!raw) return [];
+    const entries = JSON.parse(raw) as Array<
+      Omit<BatchHistoryEntry, 'results'> & {
+        results: Array<Omit<BatchHistoryEntry['results'][number], 'invoiceId'> & { invoiceId?: string }>;
+      }
+    >;
+    return entries.map((entry) => ({
+      ...entry,
+      results: entry.results.map((result) => ({
+        ...result,
+        invoiceId: result.invoiceId === undefined ? undefined : BigInt(result.invoiceId),
+      })),
+    }));
   } catch {
-    return [];
+    return memoryHistory;
   }
 }
 
@@ -35,18 +48,25 @@ export function saveBatchEntry(entry: BatchHistoryEntry): void {
     if (history.length > MAX_ENTRIES) {
       history.length = MAX_ENTRIES;
     }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+    memoryHistory = history;
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(history, (_key, value) => (typeof value === 'bigint' ? value.toString() : value))
+    );
   } catch {
-    // Storage unavailable
+    if (memoryHistory[0]?.id !== entry.id) {
+      memoryHistory = [entry, ...memoryHistory].slice(0, MAX_ENTRIES);
+    }
   }
 }
 
 export function clearBatchHistory(): void {
   if (typeof window === 'undefined') return;
   try {
+    memoryHistory = [];
     localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // ignore
+    memoryHistory = [];
   }
 }
 

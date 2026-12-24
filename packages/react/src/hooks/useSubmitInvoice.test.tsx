@@ -71,8 +71,10 @@ describe('useSubmitInvoice', () => {
       await result.current.submitInvoice(validParams).catch(() => undefined);
     });
 
-    expect(result.current.isPending).toBe(false);
-    expect(result.current.error).toEqual(mockError);
+    await vi.waitFor(() => {
+      expect(result.current.isPending).toBe(false);
+      expect(result.current.error).toEqual(mockError);
+    });
   });
 
   it('reset clears the error state', async () => {
@@ -88,10 +90,9 @@ describe('useSubmitInvoice', () => {
       await result.current.submitInvoice(validParams).catch(() => undefined);
     });
 
-    expect(result.current.error).not.toBeNull();
+    await vi.waitFor(() => expect(result.current.error).not.toBeNull());
 
     act(() => { result.current.reset(); });
-
-    expect(result.current.error).toBeNull();
+    await vi.waitFor(() => expect(result.current.error).toBeNull());
   });
 });

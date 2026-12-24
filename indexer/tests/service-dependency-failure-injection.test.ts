@@ -75,8 +75,8 @@ describe('indexer service dependency failure injection (issue #1328)', () => {
         if (connectionsAvailable < 0) {
           throw new Error('connection pool exhausted');
         }
-        // Simulate work
-        connectionsAvailable += 1;
+        // Hold a successfully acquired connection for the duration of this
+        // synthetic pool check.
         return { success: true };
       });
 

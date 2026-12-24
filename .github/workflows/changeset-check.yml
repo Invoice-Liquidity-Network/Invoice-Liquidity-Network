@@ -27,23 +27,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: "9.0.0"
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       - name: Check for changeset
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Get list of changed files in this PR
-          CHANGED=$(git diff --name-only origin/main...HEAD)
+          CHANGED=$(git diff --name-only "$BASE_SHA"...HEAD)
 
           # Check if any package source files changed
           PKG_CHANGED=$(echo "$CHANGED" | grep -E '^(packages|sdk)/' || true)
@@ -72,6 +61,7 @@ jobs:
 
       - name: Comment PR on failure
         if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |

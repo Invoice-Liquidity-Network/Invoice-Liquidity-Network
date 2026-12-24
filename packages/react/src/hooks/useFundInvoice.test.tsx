@@ -54,10 +54,10 @@ describe('useFundInvoice', () => {
     expect(result.current.isPending).toBe(false);
 
     act(() => { void result.current.fundInvoice(validParams); });
-    expect(result.current.isPending).toBe(true);
+    await vi.waitFor(() => expect(result.current.isPending).toBe(true));
 
     await act(async () => { resolve(); });
-    expect(result.current.isPending).toBe(false);
+    await vi.waitFor(() => expect(result.current.isPending).toBe(false));
   });
 
   it('sets error state on failure', async () => {
@@ -74,8 +74,10 @@ describe('useFundInvoice', () => {
       await result.current.fundInvoice(validParams).catch(() => undefined);
     });
 
-    expect(result.current.isPending).toBe(false);
-    expect(result.current.error).toEqual(mockError);
+    await vi.waitFor(() => {
+      expect(result.current.isPending).toBe(false);
+      expect(result.current.error).toEqual(mockError);
+    });
   });
 
   it('reset clears the error state', async () => {
@@ -91,11 +93,10 @@ describe('useFundInvoice', () => {
       await result.current.fundInvoice(validParams).catch(() => undefined);
     });
 
-    expect(result.current.error).not.toBeNull();
+    await vi.waitFor(() => expect(result.current.error).not.toBeNull());
 
     act(() => { result.current.reset(); });
-
-    expect(result.current.error).toBeNull();
+    await vi.waitFor(() => expect(result.current.error).toBeNull());
   });
 
   it('rolls back optimistic update on error', async () => {

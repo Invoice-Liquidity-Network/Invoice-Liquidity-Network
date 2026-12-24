@@ -259,7 +259,7 @@ const DUMMY_ACCOUNT = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
  *   then deduplicated on replay and the invoice stayed stale.
  */
 export async function fetchInvoice(
-  id: number,
+  id: bigint | number | string,
   client: RpcReadClient = server
 ): Promise<Omit<Invoice, 'created_at' | 'updated_at'> | null> {
   const account = new Account(DUMMY_ACCOUNT, '0');
@@ -274,7 +274,7 @@ export async function fetchInvoice(
           new xdr.InvokeContractArgs({
             contractAddress: Address.fromString(CONFIG.contractId).toScAddress(),
             functionName: 'get_invoice',
-            args: [nativeToScVal(BigInt(id), { type: 'u64' })],
+            args: [nativeToScVal(typeof id === 'string' ? BigInt(id) : BigInt(id), { type: 'u64' })],
           })
         ),
         auth: [],
