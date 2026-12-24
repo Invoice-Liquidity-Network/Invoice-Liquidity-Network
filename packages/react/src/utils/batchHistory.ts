@@ -22,7 +22,19 @@ export function loadBatchHistory(): BatchHistoryEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as BatchHistoryEntry[]) : memoryHistory;
+    if (!raw) return [];
+    const entries = JSON.parse(raw) as Array<
+      Omit<BatchHistoryEntry, 'results'> & {
+        results: Array<Omit<BatchHistoryEntry['results'][number], 'invoiceId'> & { invoiceId?: string }>;
+      }
+    >;
+    return entries.map((entry) => ({
+      ...entry,
+      results: entry.results.map((result) => ({
+        ...result,
+        invoiceId: result.invoiceId === undefined ? undefined : BigInt(result.invoiceId),
+      })),
+    }));
   } catch {
     return memoryHistory;
   }
@@ -37,7 +49,10 @@ export function saveBatchEntry(entry: BatchHistoryEntry): void {
       history.length = MAX_ENTRIES;
     }
     memoryHistory = history;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(history, (_key, value) => (typeof value === 'bigint' ? value.toString() : value))
+    );
   } catch {
     if (memoryHistory[0]?.id !== entry.id) {
       memoryHistory = [entry, ...memoryHistory].slice(0, MAX_ENTRIES);
