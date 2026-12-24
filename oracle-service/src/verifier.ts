@@ -595,8 +595,11 @@ export function buildSourceConfirmations(input: {
     },
     {
       source: 'reputation',
-      value: input.reputationOk ? clamp(Math.round(input.reputationScore), 0, 100) : 0,
-      ok: input.reputationOk,
+      value:
+        input.reputationOk && Number.isFinite(input.reputationScore)
+          ? clamp(Math.round(input.reputationScore), 0, 100)
+          : input.reputationScore,
+      ok: input.reputationOk && Number.isFinite(input.reputationScore),
     },
     {
       source: 'external',
@@ -764,11 +767,45 @@ export class OracleVerifier {
     const info: OracleDeltaGuardInfo = {
       feed: 'composite-trust',
       decision: decision.decision,
-      delta: decision.decision === 'publish' ? 0 : decision.delta,
-      bound: decision.decision === 'publish' ? 0 : decision.bound,
-      confirmingSources: decision.decision === 'publish' ? [] : decision.confirmingSources,
+      delta:
+        decision.decision === 'publish' || decision.decision === 'reject-invalid'
+          ? 0
+          : decision.delta,
+      bound:
+        decision.decision === 'publish' || decision.decision === 'reject-invalid'
+          ? 0
+          : decision.bound,
+      confirmingSources:
+        decision.decision === 'publish' || decision.decision === 'reject-invalid'
+          ? []
+          : decision.confirmingSources,
       ...(decision.decision === 'hold' ? { heldId: decision.heldId } : {}),
+      ...(decision.decision === 'reject-invalid' ? { rejectionReason: decision.reason } : {}),
     };
+
+    if (decision.decision === 'reject-invalid') {
+      const rejectEvidence = `Delta guard rejected invalid composite score (${decision.reason}).`;
+      const frozen = this.lastKnownGood.get(key);
+      if (frozen) {
+        return {
+          ...frozen,
+          requestId: response.requestId,
+          invoiceId: response.invoiceId,
+          amount: response.amount,
+          generatedAt: response.generatedAt,
+          dataAgeMs: response.dataAgeMs,
+          cacheHit: false,
+          evidence: [...frozen.evidence, `${rejectEvidence} Serving last known-good verdict.`],
+          deltaGuard: info,
+        };
+      }
+      return {
+        ...response,
+        isVerified: false,
+        evidence: [...response.evidence, rejectEvidence],
+        deltaGuard: info,
+      };
+    }
 
     if (decision.decision !== 'hold') {
       this.lastKnownGood.set(key, response);

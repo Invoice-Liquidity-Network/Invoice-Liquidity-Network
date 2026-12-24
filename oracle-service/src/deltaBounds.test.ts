@@ -104,11 +104,13 @@ describe('DeltaBoundsGuard', () => {
   });
 
   it('scales the bound with the last value, never below the absolute floor', () => {
-    const guard = new DeltaBoundsGuard();
-    // At 200 the 25% relative term dominates the 25-point floor: 200 → 250 fits.
-    guard.assess({ feed: 'history', subject: 'big' }, 200, [], NOW);
+    const config = defaultDeltaBoundsConfig();
+    config.bounds.history = { maxRelativeDelta: 0.5, maxAbsoluteDelta: 10, quorumSize: 2 };
+    const guard = new DeltaBoundsGuard(config);
+    // At 60 the 50% relative term (30) dominates the 10-point floor: 60 → 90 fits within 0..100.
+    guard.assess({ feed: 'history', subject: 'big' }, 60, [], NOW);
     expect(
-      guard.assess({ feed: 'history', subject: 'big' }, 250, confirmations(['a', 250, true]), NOW)
+      guard.assess({ feed: 'history', subject: 'big' }, 90, confirmations(['a', 90, true]), NOW)
     ).toEqual({ decision: 'publish' });
   });
 
@@ -192,10 +194,10 @@ describe('DeltaBoundsGuard', () => {
     config.maxHeldUpdates = 2;
     const guard = new DeltaBoundsGuard(config);
 
-    guard.assess(composite, 10, [], NOW);
-    guard.assess(composite, 100, [], NOW); // hold-1, frozen at 10
-    guard.assess(composite, -20, [], NOW); // hold-2, worsening → adopt
-    guard.assess(composite, 100, [], NOW); // hold-3, frozen at -20
+    guard.assess(composite, 50, [], NOW);
+    guard.assess(composite, 100, [], NOW); // hold-1, frozen at 50
+    guard.assess(composite, 0, [], NOW); // hold-2, worsening → adopt 0
+    guard.assess(composite, 100, [], NOW); // hold-3, frozen at 0
     guard.assess(composite, 80, [], NOW); // hold-4 evicts hold-1
 
     const held = guard.getHeldUpdates();
@@ -433,5 +435,93 @@ describe('delta holds over HTTP', () => {
     } finally {
       await close();
     }
+  });
+});
+
+describe('DeltaBoundsGuard finite and 0..100 score domain validation (#1690)', () => {
+  it('rejects NaN, +Infinity, and -Infinity on initial and subsequent proposals without mutating state', () => {
+    const guard = new DeltaBoundsGuard();
+
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const res = guard.assess(composite, invalid, confirmations(['history', 50, true]), NOW);
+      expect(res.decision).toBe('reject-invalid');
+      if (res.decision === 'reject-invalid') {
+        expect(res.reason).toBe('non-finite');
+      }
+      expect(guard.lastPublishedValue(composite)).toBeUndefined();
+      expect(guard.getHeldUpdates()).toEqual([]);
+    }
+    expect(guard.getStats()).toMatchObject({
+      activeHolds: 0,
+      totalHeld: 0,
+      totalQuorumPublished: 0,
+      totalInvalidRejected: 3,
+    });
+
+    // A subsequent valid first observation still establishes the baseline cleanly.
+    expect(guard.assess(composite, 45, [], NOW)).toEqual({ decision: 'publish' });
+    expect(guard.lastPublishedValue(composite)).toBe(45);
+
+    // Non-finite updates after baseline is established do not poison published value or queue holds.
+    expect(guard.assess(composite, Number.NaN, [], NOW)).toMatchObject({
+      decision: 'reject-invalid',
+      reason: 'non-finite',
+    });
+    expect(guard.lastPublishedValue(composite)).toBe(45);
+    expect(guard.getHeldUpdates()).toEqual([]);
+    expect(guard.assess(composite, 60, [], NOW)).toEqual({ decision: 'publish' });
+    expect(guard.lastPublishedValue(composite)).toBe(60);
+  });
+
+  it('rejects out-of-domain values (< 0 or > 100) while preserving exact 0 and 100 boundaries and valid negative deltas', () => {
+    const guard = new DeltaBoundsGuard();
+    expect(guard.assess(composite, -0.01, [], NOW)).toEqual({
+      decision: 'reject-invalid',
+      reason: 'out-of-domain',
+      proposedValue: -0.01,
+    });
+    expect(guard.assess(composite, 100.01, [], NOW)).toEqual({
+      decision: 'reject-invalid',
+      reason: 'out-of-domain',
+      proposedValue: 100.01,
+    });
+    expect(guard.lastPublishedValue(composite)).toBeUndefined();
+
+    // Exact upper boundary 100 and valid negative delta down to exact lower boundary 0.
+    expect(guard.assess(composite, 100, [], NOW)).toEqual({ decision: 'publish' });
+    expect(guard.assess(composite, 75, [], NOW)).toEqual({ decision: 'publish' });
+    const dropToZero = guard.assess(
+      composite,
+      0,
+      confirmations(['history', 0, true], ['reputation', 0, true]),
+      NOW
+    );
+    expect(dropToZero.decision).toBe('publish-quorum');
+    expect(guard.lastPublishedValue(composite)).toBe(0);
+  });
+
+  it('never counts non-finite or out-of-domain source confirmations toward quorum', () => {
+    const guard = new DeltaBoundsGuard();
+    guard.assess(composite, 20, [], NOW);
+
+    const decision = guard.assess(
+      composite,
+      90,
+      confirmations(
+        ['history', Number.NaN, true],
+        ['reputation', Number.POSITIVE_INFINITY, true],
+        ['external', 150, true],
+        ['kyb', -5, true]
+      ),
+      NOW
+    );
+
+    expect(decision).toMatchObject({
+      decision: 'hold',
+      confirmingSources: [],
+    });
+    expect(guard.lastPublishedValue(composite)).toBe(20);
+    expect(guard.getStats().totalQuorumPublished).toBe(0);
+    expect(guard.getHeldUpdates()).toHaveLength(1);
   });
 });

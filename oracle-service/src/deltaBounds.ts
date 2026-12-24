@@ -38,6 +38,26 @@ export const SIGNAL_FEEDS = [
 
 export type SignalFeed = (typeof SIGNAL_FEEDS)[number];
 
+/** Canonical 0..100 score domain shared across all payer-risk feeds (#1690). */
+export const DELTA_SCORE_MIN = 0;
+export const DELTA_SCORE_MAX = 100;
+
+export type DeltaBoundsRejectionReason = 'non-finite' | 'out-of-domain';
+
+export function classifyDeltaScore(value: number): DeltaBoundsRejectionReason | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 'non-finite';
+  }
+  if (value < DELTA_SCORE_MIN || value > DELTA_SCORE_MAX) {
+    return 'out-of-domain';
+  }
+  return null;
+}
+
+export function isValidDeltaScore(value: number): boolean {
+  return classifyDeltaScore(value) === null;
+}
+
 export interface FeedBound {
   /** Max one-step movement as a fraction of the last published value. */
   maxRelativeDelta: number;
@@ -146,6 +166,11 @@ export type DeltaBoundsDecision =
       delta: number;
       bound: number;
       confirmingSources: string[];
+    }
+  | {
+      decision: 'reject-invalid';
+      reason: DeltaBoundsRejectionReason;
+      proposedValue: number;
     };
 
 export interface DeltaBoundsStats {
@@ -157,6 +182,8 @@ export interface DeltaBoundsStats {
   totalEvicted: number;
   /** Over-bound updates published because a source quorum confirmed them. */
   totalQuorumPublished: number;
+  /** Malformed or out-of-domain proposals rejected before state mutation. */
+  totalInvalidRejected: number;
   /** Resolutions applied by an operator, by outcome. */
   accepted: number;
   rejected: number;
@@ -174,6 +201,7 @@ export class DeltaBoundsGuard {
   private totalHeld = 0;
   private totalEvicted = 0;
   private totalQuorumPublished = 0;
+  private totalInvalidRejected = 0;
   private accepted = 0;
   private rejected = 0;
 
@@ -193,6 +221,16 @@ export class DeltaBoundsGuard {
     sourceConfirmations: SourceConfirmation[],
     nowMs: number
   ): DeltaBoundsDecision {
+    const invalidReason = classifyDeltaScore(proposedValue);
+    if (invalidReason !== null) {
+      this.totalInvalidRejected += 1;
+      return {
+        decision: 'reject-invalid',
+        reason: invalidReason,
+        proposedValue,
+      };
+    }
+
     const id = guardKey(key);
     const previous = this.published.get(id);
     const boundConfig = this.config.bounds[key.feed];
@@ -210,7 +248,7 @@ export class DeltaBoundsGuard {
     }
 
     const confirming = sourceConfirmations.filter(
-      (c) => c.ok && this.agreesWith(c.value, proposedValue)
+      (c) => c.ok && isValidDeltaScore(c.value) && this.agreesWith(c.value, proposedValue)
     );
     const confirmingSources = confirming.map((c) => c.source);
 
@@ -272,6 +310,7 @@ export class DeltaBoundsGuard {
       totalHeld: this.totalHeld,
       totalEvicted: this.totalEvicted,
       totalQuorumPublished: this.totalQuorumPublished,
+      totalInvalidRejected: this.totalInvalidRejected,
       accepted: this.accepted,
       rejected: this.rejected,
     };
@@ -301,6 +340,9 @@ export class DeltaBoundsGuard {
   }
 
   private agreesWith(sourceValue: number, proposedValue: number): boolean {
+    if (!isValidDeltaScore(sourceValue) || !isValidDeltaScore(proposedValue)) {
+      return false;
+    }
     const tolerance = this.config.quorumAgreementTolerance * Math.max(1, Math.abs(proposedValue));
     return Math.abs(sourceValue - proposedValue) <= tolerance;
   }
@@ -315,4 +357,5 @@ export interface OracleDeltaGuardInfo {
   bound: number;
   confirmingSources: string[];
   heldId?: string;
+  rejectionReason?: DeltaBoundsRejectionReason;
 }
