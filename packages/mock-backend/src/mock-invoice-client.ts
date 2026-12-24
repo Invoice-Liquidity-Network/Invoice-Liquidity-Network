@@ -7,7 +7,7 @@ import type {
   SubmittedInvoiceResult,
   TokenMetadata,
   UpdateInvoiceArgs,
-} from './types.js';
+} from "./types.js";
 
 import {
   SEED_INVOICES,
@@ -16,20 +16,22 @@ import {
   SEED_ALLOWANCES,
   TOKEN_METADATA_MAP,
   USDC_ID,
-} from './seed.js';
+} from "./seed.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function fakeTxHash(): string {
   return Array.from({ length: 32 }, () =>
-    Math.floor(Math.random() * 256)
-      .toString(16)
-      .padStart(2, '0')
-  ).join('');
+    Math.floor(Math.random() * 256).toString(16).padStart(2, "0")
+  ).join("");
 }
 
 function delay(ms = 80): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function cloneScore(score: PayerScore): PayerScore {
+  return { ...score };
 }
 
 // ─── MockInvoiceClient ────────────────────────────────────────────────────────
@@ -74,10 +76,12 @@ export class MockInvoiceClient implements InvoiceClient {
   }) {
     const seedInvoices = options?.invoices ?? SEED_INVOICES;
     this.invoices = new Map(seedInvoices.map((inv) => [inv.id, { ...inv }]));
-    this.reputation = options?.reputation ?? new Map(SEED_REPUTATION);
-    this.balances = options?.balances ?? new Map(SEED_BALANCES);
-    this.allowances = options?.allowances ?? new Map(SEED_ALLOWANCES);
-    this.contractId = options?.contractId ?? 'MOCK_CONTRACT';
+    this.reputation = new Map(
+      [...(options?.reputation ?? SEED_REPUTATION)].map(([address, score]) => [address, cloneScore(score)]),
+    );
+    this.balances = new Map(options?.balances ?? SEED_BALANCES);
+    this.allowances = new Map(options?.allowances ?? SEED_ALLOWANCES);
+    this.contractId = options?.contractId ?? "MOCK_CONTRACT";
   }
 
   // ─── Read: invoices ─────────────────────────────────────────────────────────
@@ -117,7 +121,7 @@ export class MockInvoiceClient implements InvoiceClient {
     // Unknown token — return a generic placeholder
     return {
       contractId: tokenId,
-      name: 'Unknown Token',
+      name: "Unknown Token",
       symbol: tokenId.slice(0, 4).toUpperCase(),
       decimals: 7,
     };
@@ -146,14 +150,18 @@ export class MockInvoiceClient implements InvoiceClient {
 
   async getPayerScore(payerAddress: string): Promise<PayerScore | null> {
     await delay();
-    return this.reputation.get(payerAddress) ?? null;
+    const score = this.reputation.get(payerAddress);
+    return score === undefined ? null : cloneScore(score);
   }
 
-  async getPayerScoresBatch(addresses: string[]): Promise<Map<string, PayerScore | null>> {
+  async getPayerScoresBatch(
+    addresses: string[]
+  ): Promise<Map<string, PayerScore | null>> {
     await delay();
     const result = new Map<string, PayerScore | null>();
     for (const addr of addresses) {
-      result.set(addr, this.reputation.get(addr) ?? null);
+      const score = this.reputation.get(addr);
+      result.set(addr, score === undefined ? null : cloneScore(score));
     }
     return result;
   }
@@ -171,7 +179,7 @@ export class MockInvoiceClient implements InvoiceClient {
       amount: args.amount,
       due_date: BigInt(args.dueDate),
       discount_rate: args.discountRate,
-      status: 'Pending',
+      status: "Pending",
       funder: null,
       funded_at: null,
       token: args.token ?? USDC_ID,
@@ -185,9 +193,9 @@ export class MockInvoiceClient implements InvoiceClient {
     await delay(150);
 
     const invoice = this.requireInvoice(invoiceId);
-    this.assertStatus(invoice, 'Pending', 'fund');
+    this.assertStatus(invoice, "Pending", "fund");
 
-    invoice.status = 'Funded';
+    invoice.status = "Funded";
     invoice.funder = funder;
     invoice.funded_at = BigInt(Math.floor(Date.now() / 1000));
     this.invoices.set(invoiceId, invoice);
@@ -202,9 +210,9 @@ export class MockInvoiceClient implements InvoiceClient {
     if (invoice.payer !== payer) {
       throw new Error(`Address ${payer} is not the payer for invoice ${invoiceId}`);
     }
-    this.assertStatus(invoice, 'Funded', 'mark as paid');
+    this.assertStatus(invoice, "Funded", "mark as paid");
 
-    invoice.status = 'Paid';
+    invoice.status = "Paid";
     this.invoices.set(invoiceId, invoice);
 
     // Update reputation for the payer
@@ -226,14 +234,14 @@ export class MockInvoiceClient implements InvoiceClient {
     if (invoice.funder !== funder) {
       throw new Error(`Address ${funder} is not the funder for invoice ${invoiceId}`);
     }
-    this.assertStatus(invoice, 'Funded', 'claim default');
+    this.assertStatus(invoice, "Funded", "claim default");
 
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
     if (invoice.due_date > nowSec) {
       throw new Error(`Invoice ${invoiceId} is not past its due date yet`);
     }
 
-    invoice.status = 'Defaulted';
+    invoice.status = "Defaulted";
     this.invoices.set(invoiceId, invoice);
 
     // Update reputation for the payer
@@ -257,9 +265,9 @@ export class MockInvoiceClient implements InvoiceClient {
     if (invoice.freelancer !== freelancer) {
       throw new Error(`Address ${freelancer} is not the freelancer for invoice ${invoiceId}`);
     }
-    this.assertStatus(invoice, 'Pending', 'cancel');
+    this.assertStatus(invoice, "Pending", "cancel");
 
-    invoice.status = 'Cancelled';
+    invoice.status = "Cancelled";
     this.invoices.set(invoiceId, invoice);
     return { txHash: fakeTxHash() };
   }
@@ -269,11 +277,9 @@ export class MockInvoiceClient implements InvoiceClient {
 
     const invoice = this.requireInvoice(args.invoiceId);
     if (invoice.freelancer !== args.freelancer) {
-      throw new Error(
-        `Address ${args.freelancer} is not the freelancer for invoice ${args.invoiceId}`
-      );
+      throw new Error(`Address ${args.freelancer} is not the freelancer for invoice ${args.invoiceId}`);
     }
-    this.assertStatus(invoice, 'Pending', 'update');
+    this.assertStatus(invoice, "Pending", "update");
 
     invoice.amount = args.amount;
     invoice.due_date = BigInt(args.dueDate);
