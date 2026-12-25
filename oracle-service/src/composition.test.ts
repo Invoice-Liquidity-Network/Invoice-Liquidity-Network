@@ -289,3 +289,199 @@ describe('evidence', () => {
     expect(result.evidence).toContain('External verification: not configured');
   });
 });
+
+describe('finite confidence security guards (#1684)', () => {
+  const NON_FINITE_VALUES = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+
+  it.each(NON_FINITE_VALUES)(
+    'downgrades verified external signal with non-finite providerConfidence (%s) to unknown',
+    (badConfidence) => {
+      const signal = toExternalSignal(
+        makeExternal({
+          status: 'verified',
+          provider: 'acme-kyb',
+          providerConfidence: badConfidence,
+          checkedAt: '2026-01-01T00:00:00.000Z',
+        }),
+        { now: new Date('2026-01-01T00:00:00.000Z').getTime() }
+      );
+
+      expect(signal.status).toBe('unknown');
+      expect(signal.providerConfidence).toBeNull();
+      expect(signal.reasons.some((r) => /non-finite/i.test(r))).toBe(true);
+    }
+  );
+
+  it.each(NON_FINITE_VALUES)(
+    'prevents non-finite providerConfidence (%s) from yielding verified-both or NaN confidence',
+    (badConfidence) => {
+      const fixedExternal = makeExternal({
+        status: 'verified',
+        provider: 'acme-kyb',
+        providerConfidence: badConfidence,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const result = composeVerdict({
+        ...CLEAN,
+        baseConfidence: 0.7,
+        external: fixedExternal,
+        now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+      });
+
+      expect(result.composition.outcome).not.toBe('verified-both');
+      expect(result.composition.outcome).toBe('verified-heuristic-only');
+      expect(result.composition.external.status).toBe('unknown');
+      expect(Number.isFinite(result.confidence)).toBe(true);
+      expect(result.confidence).toBe(0.7);
+      expect(result.confidenceLevel).toBe('medium');
+    }
+  );
+
+  it.each(NON_FINITE_VALUES)(
+    'rejects marginal verdict when verified provider reports non-finite confidence (%s) instead of failing open',
+    (badConfidence) => {
+      const fixedExternal = makeExternal({
+        status: 'verified',
+        provider: 'acme-kyb',
+        providerConfidence: badConfidence,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const result = composeVerdict({
+        trustScore: 85,
+        baseConfidence: 0.45,
+        fraudSignals: [],
+        isFresh: true,
+        external: fixedExternal,
+        now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+      });
+
+      expect(result.isVerified).toBe(false);
+      expect(result.composition.outcome).toBe('rejected-low-trust');
+      expect(Number.isFinite(result.confidence)).toBe(true);
+      expect(result.confidence).toBe(0.45);
+      expect(result.confidenceLevel).toBe('medium');
+    }
+  );
+
+  it('preserves default weight (1) when providerConfidence is omitted', () => {
+    const fixedExternal = makeExternal({
+      status: 'verified',
+      provider: 'acme-kyb',
+      providerConfidence: undefined,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const result = composeVerdict({
+      ...CLEAN,
+      baseConfidence: 0.65,
+      external: fixedExternal,
+      now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+    });
+
+    expect(result.isVerified).toBe(true);
+    expect(result.composition.outcome).toBe('verified-both');
+    expect(result.confidence).toBe(0.65 + EXTERNAL_VERIFIED_BONUS);
+    expect(result.confidenceLevel).toBe('high');
+  });
+
+  it('clamps finite out-of-range providerConfidence and keeps composed confidence finite in 0..1', () => {
+    const highOutOfRange = composeVerdict({
+      ...CLEAN,
+      baseConfidence: 0.6,
+      external: makeExternal({
+        status: 'verified',
+        providerConfidence: 10,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+    });
+    expect(highOutOfRange.isVerified).toBe(true);
+    expect(highOutOfRange.composition.outcome).toBe('verified-both');
+    expect(highOutOfRange.confidence).toBe(0.6 + EXTERNAL_VERIFIED_BONUS);
+    expect(highOutOfRange.confidenceLevel).toBe('high');
+
+    const lowOutOfRange = composeVerdict({
+      ...CLEAN,
+      baseConfidence: 0.6,
+      external: makeExternal({
+        status: 'verified',
+        providerConfidence: -5,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+    });
+    expect(lowOutOfRange.isVerified).toBe(true);
+    expect(lowOutOfRange.composition.outcome).toBe('verified-both');
+    expect(lowOutOfRange.confidence).toBe(0.6);
+    expect(lowOutOfRange.confidenceLevel).toBe('medium');
+  });
+
+  it.each(NON_FINITE_VALUES)(
+    'confidenceLevelFromScore fails closed to low for non-finite score (%s)',
+    (badScore) => {
+      expect(confidenceLevelFromScore(badScore)).toBe('low');
+    }
+  );
+
+  it.each(NON_FINITE_VALUES)(
+    'composeConfidence ignores non-finite providerConfidence (%s) even if passed directly',
+    (badConfidence) => {
+      const composed = composeConfidence(0.7, {
+        status: 'verified',
+        provider: 'direct-caller',
+        providerConfidence: badConfidence,
+        checkedAt: null,
+        reasons: [],
+      });
+
+      expect(Number.isFinite(composed)).toBe(true);
+      expect(composed).toBe(0.7);
+    }
+  );
+
+  it.each(NON_FINITE_VALUES)(
+    'composeVerdict fails closed when baseConfidence is non-finite (%s)',
+    (badBase) => {
+      const result = composeVerdict({
+        trustScore: 95,
+        baseConfidence: badBase,
+        fraudSignals: [],
+        isFresh: true,
+        external: makeExternal({
+          status: 'verified',
+          providerConfidence: 1,
+          checkedAt: '2026-01-01T00:00:00.000Z',
+        }),
+        now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+      });
+
+      expect(result.isVerified).toBe(false);
+      expect(result.composition.outcome).toBe('rejected-low-trust');
+      expect(Number.isFinite(result.confidence)).toBe(true);
+      expect(result.confidence).toBe(0);
+      expect(result.confidenceLevel).toBe('low');
+      expect(result.composition.heuristic.passed).toBe(false);
+    }
+  );
+
+  it('composeVerdict fails closed when trustScore is NaN', () => {
+    const result = composeVerdict({
+      trustScore: Number.NaN,
+      baseConfidence: 0.9,
+      fraudSignals: [],
+      isFresh: true,
+      external: makeExternal({
+        status: 'verified',
+        providerConfidence: 1,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      now: new Date('2026-01-01T00:00:00.000Z').getTime(),
+    });
+
+    expect(result.isVerified).toBe(false);
+    expect(result.composition.outcome).toBe('rejected-low-trust');
+    expect(result.composition.heuristic.passed).toBe(false);
+  });
+});
