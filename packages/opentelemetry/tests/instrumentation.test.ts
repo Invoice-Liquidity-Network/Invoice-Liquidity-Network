@@ -6,7 +6,10 @@ import {
 } from '../src/index';
 import { trace, metrics } from '@opentelemetry/api';
 
-const mockSetAttribute = vi.fn();
+let recordedAttributes: Record<string, unknown> = {};
+const mockSetAttribute = vi.fn((key: string, value: unknown) => {
+  recordedAttributes[key] = value;
+});
 const mockSetStatus = vi.fn();
 const mockEnd = vi.fn();
 
@@ -69,6 +72,7 @@ class MockClient {
 describe('ILNInstrumentation & Sensitive Data Redaction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    recordedAttributes = {};
   });
 
   describe('Utility: sanitizeErrorMessage', () => {
@@ -110,6 +114,47 @@ describe('ILNInstrumentation & Sensitive Data Redaction', () => {
     it('preserves numbers and booleans', () => {
       expect(sanitizeAttributeValue(42)).toBe(42);
       expect(sanitizeAttributeValue(true)).toBe(true);
+    });
+
+    it('redacts Bearer tokens and raw XDR payloads when redaction is enabled', () => {
+      const longXdr = 'AAAAAgAAAABnZgAAAADa1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890+/==';
+      expect(sanitizeAttributeValue('Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig')).toBe(
+        'Bearer [REDACTED_AUTH_TOKEN]'
+      );
+      expect(sanitizeAttributeValue(`envelope:${longXdr}`)).toBe('envelope:[REDACTED_XDR_PAYLOAD]');
+    });
+
+    it('redacts sensitive patterns from stringified non-string values', () => {
+      const secret = 'SBXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+      const customObj = { toString: () => `Bearer tok-999 ${secret}` };
+      expect(sanitizeAttributeValue(customObj)).toBe(
+        'Bearer [REDACTED_AUTH_TOKEN] [REDACTED_SECRET_KEY]'
+      );
+      expect(sanitizeAttributeValue(['Bearer arr-secret-token'])).toBe(
+        'Bearer [REDACTED_AUTH_TOKEN]'
+      );
+    });
+
+    it('preserves ordinary invoice IDs, contract IDs, and network labels', () => {
+      const contractId = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+      expect(sanitizeAttributeValue('INV-2026-0042')).toBe('INV-2026-0042');
+      expect(sanitizeAttributeValue(contractId)).toBe(contractId);
+      expect(sanitizeAttributeValue('testnet')).toBe('testnet');
+      expect(sanitizeAttributeValue('mainnet')).toBe('mainnet');
+    });
+
+    it('preserves raw strings when redaction is explicitly disabled', () => {
+      const secret = 'SBXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+      const bearer = 'Bearer secret-token-12345';
+      const longXdr = 'A'.repeat(80);
+      expect(sanitizeAttributeValue(secret, false)).toBe(secret);
+      expect(sanitizeAttributeValue(bearer, false)).toBe(bearer);
+      expect(sanitizeAttributeValue(longXdr, false)).toBe(longXdr);
+    });
+
+    it('returns null for null and undefined', () => {
+      expect(sanitizeAttributeValue(null)).toBeNull();
+      expect(sanitizeAttributeValue(undefined)).toBeNull();
     });
   });
 
@@ -194,6 +239,118 @@ describe('ILNInstrumentation & Sensitive Data Redaction', () => {
 
       await instrumented.submitInvoice({ token: 'USDC' });
       expect(mockSetAttribute).toHaveBeenCalledWith('token', 'MASKED_TOKEN');
+    });
+
+    it('redacts secret keys, bearer tokens, and raw XDR on recorded span attributes when enabled', async () => {
+      const secret = 'SBXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+      const bearer = 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc';
+      const rawXdr = 'AAAAAgAAAABnZgAAAADa1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890+/==';
+
+      const instrumentation = new ILNInstrumentation();
+      const client = new MockClient();
+      const instrumented = instrumentation.instrumentClient(client);
+
+      await instrumented.submitInvoice({
+        invoiceId: `inv_${secret}`,
+        token: bearer,
+        network: rawXdr,
+      });
+
+      expect(recordedAttributes['invoice_id']).toBe('inv_[REDACTED_SECRET_KEY]');
+      expect(recordedAttributes['iln.invoice_id']).toBe('inv_[REDACTED_SECRET_KEY]');
+      expect(recordedAttributes['token']).toBe('Bearer [REDACTED_AUTH_TOKEN]');
+      expect(recordedAttributes['iln.token']).toBe('Bearer [REDACTED_AUTH_TOKEN]');
+      expect(recordedAttributes['network']).toBe('[REDACTED_XDR_PAYLOAD]');
+      expect(recordedAttributes['iln.network']).toBe('[REDACTED_XDR_PAYLOAD]');
+    });
+
+    it('preserves safe invoice IDs, token identifiers, and network labels on recorded spans', async () => {
+      const contractToken = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+      const instrumentation = new ILNInstrumentation();
+      const client = new MockClient();
+      const instrumented = instrumentation.instrumentClient(client);
+
+      await instrumented.submitInvoice({
+        invoiceId: 'INV-2026-0099',
+        token: contractToken,
+        network: 'testnet',
+      });
+
+      expect(recordedAttributes['invoice_id']).toBe('INV-2026-0099');
+      expect(recordedAttributes['token']).toBe(contractToken);
+      expect(recordedAttributes['network']).toBe('testnet');
+      expect(recordedAttributes['status']).toBe('success');
+    });
+
+    it('enforces custom allowlist as first boundary before redaction', async () => {
+      const customRedactor = vi.fn((_key: string, val: unknown) => val);
+      const instrumentation = new ILNInstrumentation({
+        allowedAttributes: ['invoice_id'],
+        customRedactor,
+      });
+      const client = new MockClient();
+      const instrumented = instrumentation.instrumentClient(client);
+
+      await instrumented.submitInvoice({
+        invoiceId: 'INV-77',
+        token: 'Bearer secret-token',
+        network: 'testnet',
+      });
+
+      expect(recordedAttributes).toEqual({ invoice_id: 'INV-77' });
+      expect(customRedactor).toHaveBeenCalledTimes(1);
+      expect(customRedactor).toHaveBeenCalledWith('invoice_id', 'INV-77');
+    });
+
+    it('sanitizes customRedactor output consistently and omits null results', async () => {
+      const secret = 'SBXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+      const rawXdr = 'B'.repeat(80);
+      const instrumentation = new ILNInstrumentation({
+        customRedactor: (key, val) => {
+          if (key === 'invoice_id') return `wrapped_${secret}`;
+          if (key === 'token') return 'Bearer leaked-by-redactor';
+          if (key === 'network') return rawXdr;
+          if (key === 'iln.token') return null;
+          return val;
+        },
+      });
+      const client = new MockClient();
+      const instrumented = instrumentation.instrumentClient(client);
+
+      await instrumented.submitInvoice({
+        invoiceId: 'INV-1',
+        token: 'USDC',
+        network: 'testnet',
+      });
+
+      expect(recordedAttributes['invoice_id']).toBe('wrapped_[REDACTED_SECRET_KEY]');
+      expect(recordedAttributes['token']).toBe('Bearer [REDACTED_AUTH_TOKEN]');
+      expect(recordedAttributes['network']).toBe('[REDACTED_XDR_PAYLOAD]');
+      expect(recordedAttributes['iln.token']).toBeUndefined();
+    });
+
+    it('preserves raw span attributes when redactSensitiveData is explicitly disabled', async () => {
+      const secret = 'SBXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+      const bearer = 'Bearer raw-auth-token';
+      const rawXdr = 'C'.repeat(80);
+
+      const instrumentation = new ILNInstrumentation({
+        redactSensitiveData: false,
+      });
+      const client = new MockClient();
+      const instrumented = instrumentation.instrumentClient(client);
+
+      await instrumented.submitInvoice({
+        invoiceId: secret,
+        token: bearer,
+        network: rawXdr,
+        secretKey: 'must-still-be-ignored-by-allowlist',
+      });
+
+      expect(recordedAttributes['invoice_id']).toBe(secret);
+      expect(recordedAttributes['token']).toBe(bearer);
+      expect(recordedAttributes['network']).toBe(rawXdr);
+      expect(recordedAttributes['secretKey']).toBeUndefined();
     });
   });
 });
