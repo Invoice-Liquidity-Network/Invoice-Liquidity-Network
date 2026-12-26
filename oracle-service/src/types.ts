@@ -402,7 +402,9 @@ export interface OracleServiceOptions {
   requirePayerSignature?: boolean;
   rateLimitWindowMs?: number;
   rateLimitMaxRequests?: number;
+  payerDiversityWindowMs?: number;
   enableRateLimit?: boolean;
+  now?: () => number;
   /**
    * Store backing the append-only audit trail. When omitted the driver is
    * resolved from `ORACLE_AUDIT_DB_PATH` / `ORACLE_AUDIT_DRIVER`.
