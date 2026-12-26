@@ -92,7 +92,7 @@ export const EXTERNAL_VERIFIED_BONUS = 0.15;
 export const EXTERNAL_UNVERIFIED_CONFIDENCE_CAP = 0.6;
 
 export function confidenceLevelFromScore(confidence: number): OracleConfidenceLevel {
-  if (confidence < 0.4) {
+  if (!Number.isFinite(confidence) || confidence < 0.4) {
     return 'low';
   }
   if (confidence < 0.75) {
@@ -154,13 +154,26 @@ export function toExternalSignal(
     }
   }
 
+  let providerConfidence: number | null = null;
+  if (external.providerConfidence !== undefined && external.providerConfidence !== null) {
+    if (
+      typeof external.providerConfidence === 'number' &&
+      Number.isFinite(external.providerConfidence)
+    ) {
+      providerConfidence = clamp(round(external.providerConfidence), 0, 1);
+    } else {
+      status = 'unknown';
+      providerConfidence = null;
+      reasons.push(
+        `External provider confidence is non-finite (${String(external.providerConfidence)}); treated as unknown.`
+      );
+    }
+  }
+
   return {
     status,
     provider: external.provider,
-    providerConfidence:
-      typeof external.providerConfidence === 'number'
-        ? clamp(round(external.providerConfidence), 0, 1)
-        : null,
+    providerConfidence,
     checkedAt: external.checkedAt ?? null,
     reasons,
   };
@@ -176,19 +189,37 @@ export function composeConfidence(
   baseConfidence: number,
   external: OracleExternalSignal
 ): number {
+  if (!Number.isFinite(baseConfidence)) {
+    return 0;
+  }
+
+  const safeBase = clamp(round(baseConfidence), 0, 1);
+
   if (external.status === 'verified') {
+    if (
+      external.providerConfidence !== null &&
+      external.providerConfidence !== undefined &&
+      !Number.isFinite(external.providerConfidence)
+    ) {
+      // Defense-in-depth: a non-finite provider confidence cannot contribute a
+      // bonus even if the caller constructed OracleExternalSignal directly.
+      return safeBase;
+    }
     // A provider that reports its own confidence scales the bonus by it, so a
     // hedged attestation does not count the same as a firm one.
-    const weight = external.providerConfidence ?? 1;
-    return clamp(round(baseConfidence + EXTERNAL_VERIFIED_BONUS * weight), 0, 1);
+    const weight =
+      external.providerConfidence !== null && external.providerConfidence !== undefined
+        ? clamp(round(external.providerConfidence), 0, 1)
+        : 1;
+    return clamp(round(safeBase + EXTERNAL_VERIFIED_BONUS * weight), 0, 1);
   }
 
   if (external.status === 'unverified') {
-    return clamp(round(Math.min(baseConfidence, EXTERNAL_UNVERIFIED_CONFIDENCE_CAP)), 0, 1);
+    return clamp(round(Math.min(safeBase, EXTERNAL_UNVERIFIED_CONFIDENCE_CAP)), 0, 1);
   }
 
   // 'unknown' — no adjustment.
-  return clamp(round(baseConfidence), 0, 1);
+  return safeBase;
 }
 
 export interface ComposeVerdictInput {
@@ -223,18 +254,25 @@ export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
     maxAgeMs: input.externalMaxAgeMs,
     now: input.now,
   });
-  const composedConfidence = composeConfidence(input.baseConfidence, external);
+  const baseConfidenceFinite = Number.isFinite(input.baseConfidence);
+  const safeBaseConfidence = baseConfidenceFinite ? clamp(round(input.baseConfidence), 0, 1) : 0;
+  const composedConfidence = baseConfidenceFinite
+    ? composeConfidence(safeBaseConfidence, external)
+    : 0;
   const confidenceLevel = confidenceLevelFromScore(composedConfidence);
 
+  const trustScoreFinite = Number.isFinite(input.trustScore);
   const heuristicPassed =
+    trustScoreFinite &&
     input.trustScore >= MIN_TRUST_SCORE &&
-    input.baseConfidence >= MIN_CONFIDENCE &&
+    baseConfidenceFinite &&
+    safeBaseConfidence >= MIN_CONFIDENCE &&
     input.fraudSignals.length === 0;
 
   const heuristic: OracleHeuristicSignal = {
     trustScore: input.trustScore,
-    confidence: round(input.baseConfidence),
-    confidenceLevel: confidenceLevelFromScore(input.baseConfidence),
+    confidence: safeBaseConfidence,
+    confidenceLevel: confidenceLevelFromScore(safeBaseConfidence),
     fraudSignals: input.fraudSignals,
     passed: heuristicPassed,
   };
@@ -255,10 +293,15 @@ export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
         ? 'Fraud heuristics fired. External KYB verification does not clear behavioural fraud signals.'
         : 'Fraud heuristics fired.';
     isVerified = false;
-  } else if (input.trustScore < MIN_TRUST_SCORE || composedConfidence < MIN_CONFIDENCE) {
+  } else if (
+    !trustScoreFinite ||
+    input.trustScore < MIN_TRUST_SCORE ||
+    !Number.isFinite(composedConfidence) ||
+    composedConfidence < MIN_CONFIDENCE
+  ) {
     outcome = 'rejected-low-trust';
     rationale =
-      input.trustScore < MIN_TRUST_SCORE
+      !trustScoreFinite || input.trustScore < MIN_TRUST_SCORE
         ? `Trust score ${input.trustScore} is below the ${MIN_TRUST_SCORE} threshold.`
         : `Composed confidence ${composedConfidence} is below the ${MIN_CONFIDENCE} threshold.`;
     isVerified = false;
@@ -284,9 +327,9 @@ export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
   for (const reason of external.reasons) {
     evidence.push(`External provider note: ${reason}`);
   }
-  if (composedConfidence !== round(input.baseConfidence)) {
+  if (composedConfidence !== safeBaseConfidence) {
     evidence.push(
-      `Confidence adjusted by external signal: ${round(input.baseConfidence)} → ${composedConfidence}`
+      `Confidence adjusted by external signal: ${safeBaseConfidence} → ${composedConfidence}`
     );
   }
   evidence.push(`Composition outcome: ${outcome} — ${rationale}`);
@@ -302,7 +345,7 @@ export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
       rationale,
       heuristic,
       external,
-      baseConfidence: round(input.baseConfidence),
+      baseConfidence: safeBaseConfidence,
       composedConfidence,
     },
   };
