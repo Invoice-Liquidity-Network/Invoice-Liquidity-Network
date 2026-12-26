@@ -5,6 +5,7 @@ import {
   EventCallback,
   ILNEventType,
   IndexerOptions,
+  GetEventsSinceOptions,
   SubscriptionHandle,
 } from './types';
 
@@ -91,15 +92,104 @@ export class ILNEventIndexer {
   }
 
   /**
-   * Fetch all contract events emitted since a given timestamp.
+   * Fetch contract events emitted at or after a given timestamp (inclusive:
+   * `ledgerClosedAt >= cutoff`).
    *
-   * @param timestamp  Unix epoch seconds (or ISO-8601 string)
+   * To avoid scanning full contract history on every poll:
+   * - When `options.cursor` is provided, pagination resumes forward (`order=asc`)
+   *   from that explicit Horizon paging token without rescanning earlier pages.
+   * - When `options.cursor` is omitted, pagination walks newest-first
+   *   (`order=desc`) and stops as soon as a page contains an event strictly
+   *   older than the cutoff, then returns matching events in stable ascending
+   *   order without fetching pages wholly before the cutoff.
+   *
+   * @param timestamp  Unix epoch seconds (finite number) or ISO-8601 string
+   * @param options    Optional cursor-resumption settings
    */
-  async getEventsSince(timestamp: number | string): Promise<ParsedHorizonEvent[]> {
-    const cutoff = typeof timestamp === 'number' ? new Date(timestamp * 1000) : new Date(timestamp);
+  async getEventsSince(
+    timestamp: number | string,
+    options: GetEventsSinceOptions = {}
+  ): Promise<ParsedHorizonEvent[]> {
+    const cutoffMs = this._parseCutoffMs(timestamp);
+    const cursor = options.cursor?.trim() || undefined;
 
-    const all = await this._fetchAllContractEvents();
-    return all.filter((e) => new Date(e.ledgerClosedAt) >= cutoff);
+    if (cursor) {
+      const startUrl = this.client.contractEventsUrl(this.contractId, cursor, 'asc');
+      const matched: ParsedHorizonEvent[] = [];
+
+      for await (const records of this.client.paginateAll(startUrl)) {
+        for (const raw of records) {
+          const event = parseContractEvent(raw);
+          const eventMs = Date.parse(event.ledgerClosedAt);
+          if (!Number.isNaN(eventMs) && eventMs >= cutoffMs) {
+            matched.push(event);
+          }
+        }
+      }
+
+      return matched;
+    }
+
+    const startUrl = this.client.contractEventsUrl(this.contractId, undefined, 'desc');
+    const matched: ParsedHorizonEvent[] = [];
+    let firstSeenTime: number | undefined;
+    let lastSeenTime: number | undefined;
+
+    for await (const records of this.client.paginateAll(startUrl)) {
+      let reachedBeforeCutoff = false;
+
+      for (const raw of records) {
+        const event = parseContractEvent(raw);
+        const eventMs = Date.parse(event.ledgerClosedAt);
+        if (Number.isNaN(eventMs)) continue;
+
+        if (firstSeenTime === undefined) firstSeenTime = eventMs;
+        lastSeenTime = eventMs;
+
+        if (eventMs >= cutoffMs) {
+          matched.push(event);
+        } else {
+          reachedBeforeCutoff = true;
+        }
+      }
+
+      // Because pages are requested in descending order (`order=desc`), seeing
+      // any event strictly older than `cutoffMs` guarantees all subsequent
+      // pages are wholly before the requested range.
+      if (reachedBeforeCutoff) {
+        break;
+      }
+    }
+
+    // Restore ascending chronological order unless the endpoint ignored
+    // `order=desc` and already returned strictly ascending records.
+    const isAscendingResponse =
+      firstSeenTime !== undefined && lastSeenTime !== undefined && firstSeenTime < lastSeenTime;
+
+    return isAscendingResponse ? matched : matched.reverse();
+  }
+
+  private _parseCutoffMs(timestamp: number | string): number {
+    if (typeof timestamp === 'number') {
+      if (!Number.isFinite(timestamp)) {
+        throw new RangeError('timestamp must be a finite Unix epoch in seconds');
+      }
+      const ms = timestamp * 1000;
+      if (Number.isNaN(new Date(ms).getTime())) {
+        throw new RangeError('timestamp must represent a valid date');
+      }
+      return ms;
+    }
+
+    if (typeof timestamp !== 'string' || timestamp.trim().length === 0) {
+      throw new RangeError('timestamp must be a non-empty ISO-8601 date string');
+    }
+
+    const ms = Date.parse(timestamp);
+    if (Number.isNaN(ms)) {
+      throw new RangeError(`Invalid ISO-8601 timestamp: ${timestamp}`);
+    }
+    return ms;
   }
 
   /**

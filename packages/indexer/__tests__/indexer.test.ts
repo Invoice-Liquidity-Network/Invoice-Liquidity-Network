@@ -193,6 +193,96 @@ describe('ILNEventIndexer', () => {
       expect(result).toHaveLength(1);
       expect(result[0].txHash).toBe('new');
     });
+
+    it('requests order=desc and stops before fetching pages wholly older than cutoff', async () => {
+      // Simulate a 5-page contract history served newest-first (order=desc).
+      // Cutoff is 2025-06-03T00:00:00Z (inclusive).
+      // Page 0 (newest): 2025-06-05, 2025-06-04 — all >= cutoff
+      // Page 1 (boundary): 2025-06-03T00:00:00Z (exact boundary!), 2025-06-02 (< cutoff)
+      // Pages 2..4 (old history): must NEVER be fetched.
+      const page0 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-05T00:00:00Z', tx_hash: 'tx5', paging_token: '5' }),
+        makeRawEvent({ ledger_closed_at: '2025-06-04T00:00:00Z', tx_hash: 'tx4', paging_token: '4' }),
+      ];
+      const page1 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-03T00:00:00Z', tx_hash: 'tx3-boundary', paging_token: '3' }),
+        makeRawEvent({ ledger_closed_at: '2025-06-02T00:00:00Z', tx_hash: 'tx2-old', paging_token: '2' }),
+      ];
+      const page2 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-01T00:00:00Z', tx_hash: 'tx1-old', paging_token: '1' }),
+      ];
+      const page3 = [
+        makeRawEvent({ ledger_closed_at: '2025-05-01T00:00:00Z', tx_hash: 'tx0-ancient', paging_token: '0' }),
+      ];
+
+      const fetchMock = mockFetch([page0, page1, page2, page3]);
+      const indexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: 2 }, fetchMock);
+
+      const result = await indexer.getEventsSince('2025-06-03T00:00:00Z');
+
+      // Only 2 pages fetched — pages 2 and 3 (wholly before cutoff) are skipped.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        `https://horizon.stellar.org/contracts/${CONTRACT_ID}/events?limit=2&order=desc`
+      );
+      // Inclusive boundary event preserved and returned in stable ascending order.
+      expect(result.map((e) => e.txHash)).toEqual(['tx3-boundary', 'tx4', 'tx5']);
+    });
+
+    it('does not drop boundary events when the exact cutoff falls on a page boundary', async () => {
+      // Page 0 ends at the exact cutoff timestamp; Page 1 also has an event at
+      // the exact cutoff timestamp followed by an older event.
+      const page0 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-04T00:00:00Z', tx_hash: 'tx4', paging_token: '4' }),
+        makeRawEvent({ ledger_closed_at: '2025-06-03T00:00:00Z', tx_hash: 'tx3b', paging_token: '3b' }),
+      ];
+      const page1 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-03T00:00:00Z', tx_hash: 'tx3a', paging_token: '3a' }),
+        makeRawEvent({ ledger_closed_at: '2025-06-02T23:59:59Z', tx_hash: 'tx2', paging_token: '2' }),
+      ];
+      const page2 = [
+        makeRawEvent({ ledger_closed_at: '2025-06-01T00:00:00Z', tx_hash: 'tx1', paging_token: '1' }),
+      ];
+
+      const fetchMock = mockFetch([page0, page1, page2]);
+      const indexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: 2 }, fetchMock);
+
+      const result = await indexer.getEventsSince('2025-06-03T00:00:00Z');
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(result.map((e) => e.txHash)).toEqual(['tx3a', 'tx3b', 'tx4']);
+    });
+
+    it('resumes forward in order=asc from an explicit cursor without rescanning older pages', async () => {
+      const resumedPage = [
+        makeRawEvent({ ledger_closed_at: '2025-06-03T00:00:00Z', tx_hash: 'tx-boundary', paging_token: 'tok-101' }),
+        makeRawEvent({ ledger_closed_at: '2025-06-04T00:00:00Z', tx_hash: 'tx-newer', paging_token: 'tok-102' }),
+      ];
+
+      const fetchMock = mockFetch([resumedPage]);
+      const indexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: 50 }, fetchMock);
+
+      const result = await indexer.getEventsSince('2025-06-03T00:00:00Z', {
+        cursor: 'tok-100',
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        `https://horizon.stellar.org/contracts/${CONTRACT_ID}/events?limit=50&order=asc&cursor=tok-100`
+      );
+      expect(result.map((e) => e.txHash)).toEqual(['tx-boundary', 'tx-newer']);
+    });
+
+    it('rejects invalid timestamps before issuing any HTTP requests', async () => {
+      const fetchMock = mockFetch([]);
+      const indexer = new ILNEventIndexer(CONTRACT_ID, {}, fetchMock);
+
+      await expect(indexer.getEventsSince(Number.NaN)).rejects.toThrow(RangeError);
+      await expect(indexer.getEventsSince(Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError);
+      await expect(indexer.getEventsSince('not-a-timestamp')).rejects.toThrow(RangeError);
+      await expect(indexer.getEventsSince('')).rejects.toThrow(RangeError);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   // ── subscribe (SSE streaming) ────────────────────────────────────────────
