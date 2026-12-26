@@ -1,4 +1,5 @@
 export { ILNEventIndexer } from './indexer';
+export { MAX_PAGE_SIZE, MAX_TIMEOUT_MS } from './horizon-client';
 export type {
   ParsedHorizonEvent,
   EventCallback,
