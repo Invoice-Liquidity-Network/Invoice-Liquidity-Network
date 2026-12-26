@@ -321,6 +321,244 @@ export interface BatchPayParams {
   invoiceIds: bigint[];
 }
 
+export interface CacheConfig {
+  ttl: number;
+  storage: "memory" | "localStorage";
+  enabled: boolean;
+  maxSize?: number;
+  storageKey?: string;
+  networkPassphrase?: string;
+  contractId?: string;
+  clientScope?: string;
+}
+
+export interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+export interface CacheStatistics {
+  hits: number;
+  misses: number;
+  size: number;
+}
+
+export interface CacheOptions {
+  key?: string;
+  ttl?: number;
+}
+
+export interface TimeoutError extends Error {
+  code: "TIMEOUT";
+  timeoutMs: number;
+}
+
+export interface RequestTimeouts {
+  readMs: number;
+  writeMs: number;
+  simulationMs: number;
+}
+
+export interface RetryOptions {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  backoffMultiplier: number;
+}
+
+export interface CircuitBreakerOptions {
+  failureThreshold: number;
+  resetTimeoutMs: number;
+  monitorIntervalMs: number;
+}
+
+export interface CircuitBreakerState {
+  failures: number;
+  lastFailureTime: number | null;
+  state: "closed" | "open" | "half-open";
+}
+
+export interface OfflineConfig {
+  maxQueueSize?: number;
+  retryIntervalMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  storageKey?: string;
+  storage?: import("./offline").OfflineStorage;
+  networkPassphrase?: string;
+  contractId?: string;
+  clientScope?: string;
+}
+
+export interface OfflineQueueItem {
+  id: string;
+  operation: string;
+  params: unknown;
+  timestamp: number;
+  retries: number;
+}
+
+export interface OfflineState {
+  isOnline: boolean;
+  queueSize: number;
+  lastSyncTime: number | null;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+export interface StellarAddressValidationOptions {
+  allowTestnet?: boolean;
+  allowMainnet?: boolean;
+}
+
+export interface AmountValidationOptions {
+  min?: bigint;
+  max?: bigint;
+  decimals?: number;
+}
+
+export interface DateValidationOptions {
+  allowPast?: boolean;
+  maxFutureDays?: number;
+}
+
+export interface DiscountRateValidationOptions {
+  minBps?: number;
+  maxBps?: number;
+}
+
+export interface PluginContext {
+  config: ILNSdkConfig;
+  client: unknown;
+}
+
+export interface ILNPlugin {
+  name: string;
+  version: string;
+  install(context: PluginContext): void;
+  uninstall?(): void;
+}
+
+export interface EventHistoryEntry {
+  event: string;
+  data: unknown;
+  timestamp: number;
+}
+
+export interface NotificationTrigger {
+  type: "invoice_created" | "invoice_funded" | "invoice_paid" | "invoice_defaulted";
+  invoiceId?: bigint;
+}
+
+export interface SubscriptionChannel {
+  type: "webhook" | "email";
+  url?: string;
+  email?: string;
+}
+
+export interface Subscription {
+  id: string;
+  trigger: NotificationTrigger;
+  channel: SubscriptionChannel;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ProtocolStats {
+  totalInvoices: number;
+  totalVolume: bigint;
+  totalYield: bigint;
+  defaultRate: number;
+}
+
+export interface FreelancerStats {
+  submitted: number;
+  funded: number;
+  totalReceived: bigint;
+  avgDiscount: number;
+}
+
+export interface AnalyticsInvoice {
+  id: bigint;
+  status: string;
+  amount: bigint;
+  discountRate: number;
+  createdAt: number;
+}
+
+export interface LPStat {
+  address: string;
+  yield: bigint;
+  invoiceCount: number;
+}
+
+export interface YieldProjection {
+  apy: number;
+  projectedYield: bigint;
+  timeframe: string;
+}
+
+export interface RiskFactors {
+  defaultRisk: number;
+  liquidityRisk: number;
+  volatilityRisk: number;
+}
+
+export interface PortfolioAllocation {
+  conservative: number;
+  moderate: number;
+  aggressive: number;
+}
+
+export interface HistoricalPerformance {
+  period: string;
+  totalYield: bigint;
+  avgApy: number;
+  maxDrawdown: number;
+}
+
+export interface ComparisonResult {
+  metric: string;
+  current: number;
+  previous: number;
+  change: number;
+  changePercent: number;
+}
+
+export interface FederationRecord {
+  stellarAddress: string;
+  memo?: string;
+  memoType?: string;
+}
+
+export interface FederationRecordManager {
+  resolve(address: string): Promise<FederationRecord>;
+  register(record: FederationRecord): Promise<void>;
+}
+
+export type FederationResolutionError = Error;
+
+export interface GovernanceContractMethod {
+  name: string;
+  description: string;
+}
+
+export const GOVERNANCE_TESTNET = {
+  contractId: "C_GOVERNANCE_TESTNET_CONTRACT_ID",
+  networkPassphrase: "Test SDF Network ; September 2015",
+};
+
+export const GOVERNANCE_TESTNET_CONTRACT_ID = "C_GOVERNANCE_TESTNET_CONTRACT_ID";
+
+export enum ProposalActionKind {
+  ParameterChange = "parameter_change",
+  ContractUpgrade = "contract_upgrade",
+  TreasurySpend = "treasury_spend",
+}
+
 export interface GovernanceParamTypes {
   minInvoiceAmount: bigint;
   maxDiscountRate: number;
