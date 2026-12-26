@@ -60,6 +60,18 @@ export type ILNEventType =
   | string; // allow arbitrary strings for forward-compat
 
 /**
+ * Options for `ILNEventIndexer.getEventsSince`.
+ */
+export interface GetEventsSinceOptions {
+  /**
+   * Optional Horizon paging token (`cursor`) to resume from in ascending order.
+   * When provided, only pages after this cursor are fetched so callers do not
+   * rescan previously indexed history.
+   */
+  cursor?: string;
+}
+
+/**
  * Callback signature for streaming subscriptions.
  */
 export type EventCallback = (event: ParsedHorizonEvent) => void | Promise<void>;

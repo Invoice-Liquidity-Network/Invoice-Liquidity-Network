@@ -33,10 +33,14 @@ export class HorizonClient {
   }
 
   /** Build a Horizon /contracts/{contractId}/events URL */
-  contractEventsUrl(contractId: string, cursor?: string): string {
+  contractEventsUrl(
+    contractId: string,
+    cursor?: string,
+    order: 'asc' | 'desc' = 'asc'
+  ): string {
     const params = new URLSearchParams({
       limit: String(this.pageSize),
-      order: 'asc',
+      order,
     });
     if (cursor) params.set('cursor', cursor);
     return `${this.baseUrl}/contracts/${contractId}/events?${params}`;

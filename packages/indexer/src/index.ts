@@ -4,6 +4,7 @@ export type {
   EventCallback,
   ILNEventType,
   IndexerOptions,
+  GetEventsSinceOptions,
   SubscriptionHandle,
 } from './types';
 export { parseContractEvent } from './parse';
