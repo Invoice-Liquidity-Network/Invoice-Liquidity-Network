@@ -1,6 +1,49 @@
 import { RawHorizonEvent } from './parse';
 import { TimeoutError } from './errors';
 
+/** Maximum records per page accepted by Stellar Horizon (`limit` query param). */
+export const MAX_PAGE_SIZE = 200;
+
+/**
+ * Maximum request timeout in milliseconds (5 minutes).
+ * Protects providers from runaway requests and avoids 32-bit timer overflow.
+ */
+export const MAX_TIMEOUT_MS = 300_000;
+
+/**
+ * Validate `pageSize` is a finite positive integer within `1..MAX_PAGE_SIZE`.
+ * Error messages intentionally omit endpoint URLs to avoid leaking credentials.
+ */
+export function validatePageSize(pageSize: number): void {
+  if (
+    typeof pageSize !== 'number' ||
+    !Number.isInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > MAX_PAGE_SIZE
+  ) {
+    throw new RangeError(
+      `Invalid pageSize: expected a finite positive integer between 1 and ${MAX_PAGE_SIZE}.`
+    );
+  }
+}
+
+/**
+ * Validate `timeoutMs` is a finite positive duration up to `MAX_TIMEOUT_MS`.
+ * Error messages intentionally omit endpoint URLs to avoid leaking credentials.
+ */
+export function validateTimeoutMs(timeoutMs: number): void {
+  if (
+    typeof timeoutMs !== 'number' ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0 ||
+    timeoutMs > MAX_TIMEOUT_MS
+  ) {
+    throw new RangeError(
+      `Invalid timeoutMs: expected a finite positive number up to ${MAX_TIMEOUT_MS}ms.`
+    );
+  }
+}
+
 export interface HorizonPage {
   _embedded: {
     records: RawHorizonEvent[];
@@ -26,6 +69,9 @@ export class HorizonClient {
   private fetchFn: FetchFn;
 
   constructor(baseUrl: string, pageSize: number, timeoutMs: number, fetchFn?: FetchFn) {
+    validatePageSize(pageSize);
+    validateTimeoutMs(timeoutMs);
+
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.pageSize = pageSize;
     this.timeoutMs = timeoutMs;

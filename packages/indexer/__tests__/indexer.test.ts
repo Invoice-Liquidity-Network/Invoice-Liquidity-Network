@@ -1,4 +1,5 @@
 import { ILNEventIndexer } from '../src/indexer';
+import { HorizonClient, MAX_PAGE_SIZE, MAX_TIMEOUT_MS } from '../src/horizon-client';
 import { TimeoutError } from '../src/errors';
 import { ParsedHorizonEvent } from '../src/types';
 import { RawHorizonEvent } from '../src/parse';
@@ -285,6 +286,133 @@ describe('ILNEventIndexer', () => {
       expect(parsed.txHash).toBe('');
       expect(parsed.topics).toEqual([]);
       expect(parsed.value).toBeNull();
+    });
+  });
+
+  // ── options validation ───────────────────────────────────────────────────
+
+  describe('options validation', () => {
+    const SECRET_HORIZON_URL = 'https://user:super-secret-pass@horizon.example.com?api_key=tok123';
+
+    it('accepts default options when omitted or empty', async () => {
+      const fetchMock = mockFetch([[]]);
+      const indexerDefault = new ILNEventIndexer(CONTRACT_ID, undefined, fetchMock);
+      const indexerEmpty = new ILNEventIndexer(CONTRACT_ID, {}, fetchMock);
+
+      await indexerDefault.getEventsForInvoice('invoice-001');
+      await indexerEmpty.getEventsForInvoice('invoice-001');
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][0]).toContain('limit=200');
+      expect(fetchMock.mock.calls[1][0]).toContain('limit=200');
+    });
+
+    it('passes valid positive integer pageSize into Horizon request queries', async () => {
+      const fetchMock = mockFetch([[], [], []]);
+      const minIndexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: 1 }, fetchMock);
+      const midIndexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: 50 }, fetchMock);
+      const maxIndexer = new ILNEventIndexer(CONTRACT_ID, { pageSize: MAX_PAGE_SIZE }, fetchMock);
+
+      await minIndexer.getEventsForInvoice('invoice-001');
+      await midIndexer.getEventsForInvoice('invoice-001');
+      await maxIndexer.getEventsForInvoice('invoice-001');
+
+      expect(fetchMock.mock.calls[0][0]).toContain('limit=1');
+      expect(fetchMock.mock.calls[1][0]).toContain('limit=50');
+      expect(fetchMock.mock.calls[2][0]).toContain(`limit=${MAX_PAGE_SIZE}`);
+    });
+
+    it('accepts valid positive finite timeoutMs up to MAX_TIMEOUT_MS', () => {
+      const fetchMock = jest.fn();
+      expect(() => new ILNEventIndexer(CONTRACT_ID, { timeoutMs: 0.5 }, fetchMock)).not.toThrow();
+      expect(() => new ILNEventIndexer(CONTRACT_ID, { timeoutMs: 25 }, fetchMock)).not.toThrow();
+      expect(
+        () => new ILNEventIndexer(CONTRACT_ID, { timeoutMs: MAX_TIMEOUT_MS }, fetchMock)
+      ).not.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['zero', 0],
+      ['negative', -1],
+      ['large negative', -200],
+      ['fractional', 10.5],
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['above MAX_PAGE_SIZE', MAX_PAGE_SIZE + 1],
+    ])(
+      'rejects invalid pageSize (%s) without calling fetch or echoing endpoint URL',
+      (_label, badPageSize) => {
+        const fetchMock = jest.fn();
+
+        let caught: unknown;
+        try {
+          new ILNEventIndexer(
+            CONTRACT_ID,
+            { horizonUrl: SECRET_HORIZON_URL, pageSize: badPageSize },
+            fetchMock
+          );
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(RangeError);
+        const message = (caught as Error).message;
+        expect(message).toContain('pageSize');
+        expect(message).not.toContain('super-secret-pass');
+        expect(message).not.toContain('tok123');
+        expect(message).not.toContain('horizon.example.com');
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['zero', 0],
+      ['negative', -1],
+      ['large negative', -10_000],
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['above MAX_TIMEOUT_MS', MAX_TIMEOUT_MS + 1],
+    ])(
+      'rejects invalid timeoutMs (%s) without calling fetch or echoing endpoint URL',
+      (_label, badTimeoutMs) => {
+        const fetchMock = jest.fn();
+
+        let caught: unknown;
+        try {
+          new ILNEventIndexer(
+            CONTRACT_ID,
+            { horizonUrl: SECRET_HORIZON_URL, timeoutMs: badTimeoutMs },
+            fetchMock
+          );
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(RangeError);
+        const message = (caught as Error).message;
+        expect(message).toContain('timeoutMs');
+        expect(message).not.toContain('super-secret-pass');
+        expect(message).not.toContain('tok123');
+        expect(message).not.toContain('horizon.example.com');
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects invalid pageSize and timeoutMs when constructing HorizonClient directly', () => {
+      const fetchMock = jest.fn();
+
+      expect(() => new HorizonClient(SECRET_HORIZON_URL, 0, 5_000, fetchMock)).toThrow(RangeError);
+      expect(
+        () => new HorizonClient(SECRET_HORIZON_URL, MAX_PAGE_SIZE + 1, 5_000, fetchMock)
+      ).toThrow(/pageSize/);
+      expect(() => new HorizonClient(SECRET_HORIZON_URL, 50, 0, fetchMock)).toThrow(RangeError);
+      expect(
+        () => new HorizonClient(SECRET_HORIZON_URL, 50, MAX_TIMEOUT_MS + 1, fetchMock)
+      ).toThrow(/timeoutMs/);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });

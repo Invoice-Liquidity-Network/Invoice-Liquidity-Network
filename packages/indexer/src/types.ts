@@ -32,9 +32,17 @@ export interface IndexerOptions {
   horizonUrl?: string;
   /** Network passphrase for XDR decoding */
   networkPassphrase?: string;
-  /** Number of records to fetch per page (max 200). Defaults to 200. */
+  /**
+   * Number of records to fetch per page.
+   * Must be a finite positive integer between `1` and `200` (`MAX_PAGE_SIZE`).
+   * Defaults to `200`.
+   */
   pageSize?: number;
-  /** Request timeout in milliseconds. Defaults to 30_000. */
+  /**
+   * Request timeout in milliseconds.
+   * Must be a finite positive number up to `300_000` (`MAX_TIMEOUT_MS`).
+   * Defaults to `30_000`.
+   */
   timeoutMs?: number;
 }
 

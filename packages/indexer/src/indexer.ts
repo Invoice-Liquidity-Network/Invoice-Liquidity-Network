@@ -1,4 +1,9 @@
-import { HorizonClient, FetchFn } from './horizon-client';
+import {
+  HorizonClient,
+  FetchFn,
+  validatePageSize,
+  validateTimeoutMs,
+} from './horizon-client';
 import { parseContractEvent, RawHorizonEvent } from './parse';
 import {
   ParsedHorizonEvent,
@@ -37,12 +42,18 @@ export class ILNEventIndexer {
   private contractId: string;
 
   constructor(contractId: string, options: IndexerOptions = {}, fetchFn?: FetchFn) {
+    const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+    validatePageSize(pageSize);
+    validateTimeoutMs(timeoutMs);
+
     this.contractId = contractId;
 
     this.client = new HorizonClient(
       options.horizonUrl ?? DEFAULT_HORIZON_URL,
-      options.pageSize ?? DEFAULT_PAGE_SIZE,
-      options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      pageSize,
+      timeoutMs,
       fetchFn
     );
   }
