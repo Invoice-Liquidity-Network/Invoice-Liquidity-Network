@@ -1,3 +1,4 @@
+import { createClientScopeFingerprint } from "./client-scope";
 import { createLogger } from './logger';
 import { detachSnapshot } from './snapshot';
 import { assertNoMalformedTags, parseFromStorage, stringifyForStorage } from './storage-codec';
@@ -26,6 +27,12 @@ export interface CacheConfig {
   maxSize?: number;
   storage?: 'memory' | 'localStorage';
   enabled?: boolean;
+  /** Explicit namespace for shared storage. Defaults to a client-derived scope when supplied. */
+  storageKey?: string;
+  networkPassphrase?: string;
+  contractId?: string;
+  /** Advanced explicit override. Usually prefer networkPassphrase and contractId. */
+  clientScope?: string;
 }
 
 export interface CacheOptions {
@@ -35,9 +42,16 @@ export interface CacheOptions {
 
 export class Cache<T> {
   private cache: Map<string, CacheEntry<T>>;
-  private config: Required<CacheConfig>;
+  private config: {
+    ttl: number;
+    maxSize: number;
+    storage: "memory" | "localStorage";
+    enabled: boolean;
+  };
   private stats: CacheStatistics;
-  private storageKey = 'iln_cache';
+  private readonly storageKey: string;
+  private readonly clientScope: string | null;
+  private readonly sharedStorageNamespace: boolean;
   private lastStorageError: Error | null = null;
 
   constructor(config: CacheConfig) {
@@ -47,6 +61,17 @@ export class Cache<T> {
       storage: config.storage ?? 'memory',
       enabled: config.enabled ?? true,
     };
+    const derivedScope = config.clientScope
+      ?? (config.networkPassphrase !== undefined && config.contractId !== undefined
+        ? createClientScopeFingerprint({
+            networkPassphrase: config.networkPassphrase,
+            contractId: config.contractId,
+          })
+        : null);
+    this.clientScope = derivedScope;
+    this.sharedStorageNamespace = config.storageKey !== undefined && derivedScope !== null;
+    this.storageKey = config.storageKey
+      ?? (derivedScope ? `iln_cache:${derivedScope}` : "iln_cache");
     this.cache = new Map();
     this.stats = {
       hits: 0,
@@ -148,10 +173,16 @@ export class Cache<T> {
     this.cache.clear();
     if (this.config.storage === 'localStorage') {
       try {
-        localStorage.removeItem(this.storageKey);
+        if (this.sharedStorageNamespace) {
+          this.saveToStorage(true);
+        } else {
+          localStorage.removeItem(this.storageKey);
+        }
         this.lastStorageError = null;
       } catch (error) {
         this.recordStorageError('Failed to clear cache in localStorage', error);
+      }
+
       }
     }
   }
@@ -209,9 +240,28 @@ export class Cache<T> {
     this.stats.hitRate = total > 0 ? this.stats.hits / total : 0;
   }
 
-  private saveToStorage(): void {
+  private saveToStorage(clearScope = false): void {
     try {
-      const serialized = stringifyForStorage(Array.from(this.cache.entries()));
+      let persisted: [string, CacheEntry<T>, string?][] =
+        Array.from(this.cache.entries()).map(([key, entry]) =>
+          this.clientScope ? [key, entry, this.clientScope] : [key, entry]
+        );
+
+      if (this.sharedStorageNamespace) {
+        const existing = localStorage.getItem(this.storageKey);
+        if (existing) {
+          const parsed = parseFromStorage<[string, CacheEntry<T>, string?][]>(existing);
+          if (Array.isArray(parsed)) {
+            const preserved = parsed.filter(([, , scope]) =>
+              scope !== this.clientScope
+            );
+            persisted = clearScope ? preserved : [...preserved, ...persisted];
+          }
+        }
+      }
+
+      const serialized = stringifyForStorage(persisted);
+
       localStorage.setItem(this.storageKey, serialized);
       this.lastStorageError = null;
     } catch (error) {
@@ -256,6 +306,11 @@ export class Cache<T> {
       try {
         if (!Array.isArray(candidate) || candidate.length < 2) {
           continue;
+        }
+        const scope = candidate[2] as string | undefined;
+        if (this.clientScope && scope !== this.clientScope) continue;
+        if (!this.clientScope && scope !== undefined) continue;
+
         }
         const [key, entry] = candidate as [unknown, CacheEntry<T>];
         if (typeof key !== 'string' || entry === null || typeof entry !== 'object') {

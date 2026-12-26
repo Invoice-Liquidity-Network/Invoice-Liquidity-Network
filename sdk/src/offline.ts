@@ -4,9 +4,11 @@
  * Provides offline detection, transaction queuing, and auto-submit on reconnect.
  */
 
+import { createClientScopeFingerprint } from "./client-scope";
 import { ILNError, InvalidStateError, NotFoundError } from './errors';
 import { createLogger } from './logger';
 import { assertNoMalformedTags, parseFromStorage, stringifyForStorage } from './storage-codec';
+
 
 const logger = createLogger('offline');
 
@@ -23,6 +25,8 @@ export interface OfflineQueueItem {
   maxRetries: number;
   status: 'pending' | 'submitting' | 'failed' | 'completed';
   error?: string;
+  /** Stable network-and-contract fingerprint; absent only on legacy/unscoped records. */
+  clientScope?: string;
 }
 
 export interface OfflineConfig {
@@ -34,8 +38,16 @@ export interface OfflineConfig {
   maxQueueSize?: number;
   /** Storage key for persistence */
   storageKey?: string;
-  /** Custom storage adapter (defaults to localStorage) */
+  /**
+   * Custom storage adapter (defaults to localStorage).
+   * An explicit storageKey is shared across all managers that use the same adapter/key;
+   * queue records are still isolated and processed only when their clientScope matches.
+   */
   storage?: OfflineStorage;
+  networkPassphrase?: string;
+  contractId?: string;
+  /** Advanced explicit override. Usually prefer networkPassphrase and contractId. */
+  clientScope?: string;
 }
 
 export interface OfflineStorage {
@@ -118,15 +130,24 @@ export class OfflineManager {
   private listeners: Set<StateChangeCallback> = new Set();
   private submitCallback: SubmitCallback | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly clientScope: string | null;
 
   constructor(config: OfflineConfig = {}) {
     const storage =
       config.storage ??
       (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
     this.config = { ...DEFAULT_CONFIG, storage, ...config };
-    this.loadQueue();
-    this.setupEventListeners();
-  }
+    this.clientScope = config.clientScope
+      ?? (config.networkPassphrase && config.contractId
+        ? createClientScopeFingerprint({
+            networkPassphrase: config.networkPassphrase,
+            contractId: config.contractId,
+          })
+        : null);
+    if (this.clientScope && config.storageKey === undefined) {
+      this.config.storageKey = `iln_offline_queue:${this.clientScope}`;
+    }
+
 
   // ── Public API ────────────────────────────────────────────────────────────
 
@@ -172,7 +193,8 @@ export class OfflineManager {
       timestamp: Date.now(),
       retries: 0,
       maxRetries: this.config.maxRetries,
-      status: 'pending',
+      status: "pending",
+      ...(this.clientScope ? { clientScope: this.clientScope } : {}),
     };
 
     this.queue.push(item);
@@ -191,7 +213,10 @@ export class OfflineManager {
       return;
     }
 
-    const pending = this.queue.filter((i) => i.status === 'pending');
+    const pending = this.queue.filter((item) =>
+      item.status === "pending"
+      && (!this.clientScope || item.clientScope === this.clientScope)
+    );
 
     for (const item of pending) {
       if (!this.isOnline) break;
@@ -373,6 +398,7 @@ export class OfflineManager {
     let parsed: unknown;
     try {
       parsed = parseFromStorage<unknown>(stored);
+
     } catch (error) {
       logger.error(`Failed to load queue from storage: ${error}`);
       this.queue = [];
@@ -409,7 +435,24 @@ export class OfflineManager {
 
   private saveQueue(): void {
     try {
-      this.config.storage.setItem(this.config.storageKey, stringifyForStorage(this.queue));
+      let persisted = this.queue;
+      const existing = this.config.storage.getItem(this.storageKey);
+      if (existing) {
+        const parsed = parseFromStorage<OfflineQueueItem[]>(existing);
+        if (Array.isArray(parsed)) {
+          if (this.clientScope) {
+            const preserved = parsed.filter((item) =>
+              item.clientScope === undefined || item.clientScope !== this.clientScope
+            );
+            persisted = [...preserved, ...this.queue];
+          } else {
+            const preserved = parsed.filter((item) => item.clientScope !== undefined);
+            persisted = [...preserved, ...this.queue];
+          }
+        }
+      }
+      this.config.storage.setItem(this.storageKey, stringifyForStorage(persisted));
+
     } catch (error) {
       // The queue stays usable in memory; the failure is surfaced so callers
       // do not assume the item was durably accepted.
