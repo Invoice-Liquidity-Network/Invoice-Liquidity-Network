@@ -45,6 +45,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  EXTERNAL_MAX_FUTURE_SKEW_MS,
   EXTERNAL_STALENESS_MAX_AGE_MS,
   EXTERNAL_UNVERIFIED_CONFIDENCE_CAP,
   EXTERNAL_VERIFIED_BONUS,
@@ -105,10 +106,10 @@ describe('failed source: provider throws', () => {
 
 describe('stale source: checkedAt beyond maxAgeMs', () => {
   it('a stale verified attestation is downgraded to unknown', () => {
-    const signal = toExternalSignal(
-      makeExternal({ status: 'verified', checkedAt: STALE_ISO }),
-      { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
-    );
+    const signal = toExternalSignal(makeExternal({ status: 'verified', checkedAt: STALE_ISO }), {
+      maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS,
+      now: NOW_MS,
+    });
 
     expect(signal.status).toBe('unknown');
   });
@@ -155,28 +156,28 @@ describe('stale source: checkedAt beyond maxAgeMs', () => {
   });
 
   it('preserves the original checkedAt for audit', () => {
-    const signal = toExternalSignal(
-      makeExternal({ status: 'verified', checkedAt: STALE_ISO }),
-      { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
-    );
+    const signal = toExternalSignal(makeExternal({ status: 'verified', checkedAt: STALE_ISO }), {
+      maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS,
+      now: NOW_MS,
+    });
 
     expect(signal.checkedAt).toBe(STALE_ISO);
   });
 
   it('appends a staleness reason to the signal', () => {
-    const signal = toExternalSignal(
-      makeExternal({ status: 'verified', checkedAt: STALE_ISO }),
-      { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
-    );
+    const signal = toExternalSignal(makeExternal({ status: 'verified', checkedAt: STALE_ISO }), {
+      maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS,
+      now: NOW_MS,
+    });
 
     expect(signal.reasons.some((r) => r.toLowerCase().includes('stale'))).toBe(true);
   });
 
   it('a fresh attestation (within maxAgeMs) is NOT downgraded', () => {
-    const signal = toExternalSignal(
-      makeExternal({ status: 'verified', checkedAt: FRESH_ISO }),
-      { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
-    );
+    const signal = toExternalSignal(makeExternal({ status: 'verified', checkedAt: FRESH_ISO }), {
+      maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS,
+      now: NOW_MS,
+    });
 
     expect(signal.status).toBe('verified');
   });
@@ -229,13 +230,98 @@ describe('interrupted source: partial or malformed result', () => {
     expect(signal.status).toBe('verified');
   });
 
-  it('a result with a non-finite checkedAt is not downgraded', () => {
-    const signal = toExternalSignal(
-      makeExternal({ status: 'verified', checkedAt: 'not-a-date' }),
-      { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
-    );
+  it('a result with a malformed checkedAt is downgraded to unknown and cannot earn a confidence bonus', () => {
+    const signal = toExternalSignal(makeExternal({ status: 'verified', checkedAt: 'not-a-date' }), {
+      maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS,
+      now: NOW_MS,
+    });
 
-    expect(signal.status).toBe('verified');
+    expect(signal.status).toBe('unknown');
+    expect(signal.checkedAt).toBe('not-a-date');
+    expect(signal.reasons.some((r) => /malformed checkedAt/i.test(r))).toBe(true);
+
+    const verdict = composeVerdict({
+      ...CLEAN,
+      external: makeExternal({ status: 'verified', checkedAt: 'not-a-date' }),
+    });
+    expect(verdict.confidence).toBe(CLEAN.baseConfidence);
+    expect(verdict.composition.outcome).toBe('verified-heuristic-only');
+    expect(verdict.evidence.some((line) => /malformed checkedAt/i.test(line))).toBe(true);
+  });
+
+  it.each(['', '   ', '2026-02-30T00:00:00Z', '1234567890', 'not-a-date\nforged'])(
+    'rejects malformed supplied checkedAt value %j as unknown with sanitized audit reason',
+    (badTimestamp) => {
+      const signal = toExternalSignal(
+        makeExternal({ status: 'verified', checkedAt: badTimestamp }),
+        { maxAgeMs: EXTERNAL_STALENESS_MAX_AGE_MS, now: NOW_MS }
+      );
+
+      expect(signal.status).toBe('unknown');
+      expect(signal.checkedAt).toBe(badTimestamp);
+      expect(signal.reasons).toHaveLength(1);
+      expect(signal.reasons[0]).toMatch(/malformed checkedAt/i);
+      expect(signal.reasons[0]).not.toMatch(/[\r\n]/);
+    }
+  );
+
+  it('distinguishes missing checkedAt (undefined) from malformed and enforces requireCheckedAt when enabled', () => {
+    const defaultSignal = toExternalSignal(
+      makeExternal({ status: 'verified', checkedAt: undefined }),
+      { now: NOW_MS }
+    );
+    expect(defaultSignal.status).toBe('verified');
+    expect(defaultSignal.checkedAt).toBeNull();
+
+    const strictSignal = toExternalSignal(
+      makeExternal({ status: 'verified', checkedAt: undefined }),
+      { now: NOW_MS, requireCheckedAt: true }
+    );
+    expect(strictSignal.status).toBe('unknown');
+    expect(strictSignal.checkedAt).toBeNull();
+    expect(strictSignal.reasons.some((r) => /missing checkedAt/i.test(r))).toBe(true);
+
+    const strictVerdict = composeVerdict({
+      ...CLEAN,
+      external: makeExternal({ status: 'verified', checkedAt: undefined }),
+      requireExternalCheckedAt: true,
+    });
+    expect(strictVerdict.confidence).toBe(CLEAN.baseConfidence);
+    expect(strictVerdict.composition.outcome).toBe('verified-heuristic-only');
+    expect(strictVerdict.evidence.some((line) => /missing checkedAt/i.test(line))).toBe(true);
+
+    // Unknown status with missing checkedAt remains inert without spurious rejection reasons.
+    const unknownMissing = toExternalSignal(
+      makeExternal({ status: 'unknown', checkedAt: undefined }),
+      { now: NOW_MS, requireCheckedAt: true }
+    );
+    expect(unknownMissing.status).toBe('unknown');
+    expect(unknownMissing.reasons).toEqual([]);
+  });
+
+  it('tolerates modest future clock skew within EXTERNAL_MAX_FUTURE_SKEW_MS and downgrades beyond it', () => {
+    const withinSkewIso = new Date(NOW_MS + EXTERNAL_MAX_FUTURE_SKEW_MS).toISOString();
+    const beyondSkewIso = new Date(NOW_MS + EXTERNAL_MAX_FUTURE_SKEW_MS + 1).toISOString();
+
+    const allowed = composeVerdict({
+      ...CLEAN,
+      external: makeExternal({ status: 'verified', checkedAt: withinSkewIso }),
+    });
+    expect(allowed.composition.external.status).toBe('verified');
+    expect(allowed.composition.outcome).toBe('verified-both');
+    expect(allowed.confidence).toBeGreaterThan(CLEAN.baseConfidence);
+
+    const rejected = composeVerdict({
+      ...CLEAN,
+      external: makeExternal({ status: 'verified', checkedAt: beyondSkewIso }),
+    });
+    expect(rejected.composition.external.status).toBe('unknown');
+    expect(rejected.composition.external.checkedAt).toBe(beyondSkewIso);
+    expect(rejected.composition.outcome).toBe('verified-heuristic-only');
+    expect(rejected.confidence).toBe(CLEAN.baseConfidence);
+    expect(rejected.evidence.some((line) => /future beyond clock-skew tolerance/i.test(line))).toBe(
+      true
+    );
   });
 
   it('a result with providerConfidence out of range is clamped, not rejected', () => {
