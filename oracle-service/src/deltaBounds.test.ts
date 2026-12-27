@@ -68,15 +68,73 @@ describe('delta bounds config', () => {
     expect(config.quorumAgreementTolerance).toBe(0.4);
   });
 
-  it('ignores blank, garbage and negative env values', () => {
+  it('keeps defaults when env values are absent or blank', () => {
     const config = loadDeltaBoundsConfig({
       ORACLE_DELTA_BOUND_REPUTATION_RELATIVE: '  ',
-      ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE: 'not-a-number',
-      ORACLE_DELTA_BOUND_REPUTATION_QUORUM: '-2',
+      ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE: '',
+      ORACLE_DELTA_BOUND_REPUTATION_QUORUM: undefined,
+      ORACLE_DELTA_MAX_HELD_UPDATES: '',
+      ORACLE_DELTA_QUORUM_TOLERANCE: '   ',
     });
 
-    const defaults = defaultDeltaBoundsConfig().bounds.reputation;
-    expect(config.bounds.reputation).toEqual(defaults);
+    expect(config).toEqual(defaultDeltaBoundsConfig());
+  });
+
+  it('accepts valid boundary values for delta-bound overrides', () => {
+    const config = loadDeltaBoundsConfig({
+      ORACLE_DELTA_BOUND_COMPOSITE_TRUST_RELATIVE: '0',
+      ORACLE_DELTA_BOUND_COMPOSITE_TRUST_ABSOLUTE: '0',
+      ORACLE_DELTA_BOUND_COMPOSITE_TRUST_QUORUM: '1',
+      ORACLE_DELTA_MAX_HELD_UPDATES: '1',
+      ORACLE_DELTA_QUORUM_TOLERANCE: '0',
+    });
+
+    expect(config.bounds['composite-trust']).toEqual({
+      maxRelativeDelta: 0,
+      maxAbsoluteDelta: 0,
+      quorumSize: 1,
+    });
+    expect(config.maxHeldUpdates).toBe(1);
+    expect(config.quorumAgreementTolerance).toBe(0);
+
+    const upper = loadDeltaBoundsConfig({
+      ORACLE_DELTA_QUORUM_TOLERANCE: '1',
+    });
+    expect(upper.quorumAgreementTolerance).toBe(1);
+  });
+
+  it.each([
+    ['ORACLE_DELTA_BOUND_REPUTATION_RELATIVE', 'not-a-number'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_RELATIVE', 'NaN'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_RELATIVE', 'Infinity'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_RELATIVE', '-0.1'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE', 'abc'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE', '-1'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_QUORUM', '0'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_QUORUM', '-2'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_QUORUM', '1.5'],
+    ['ORACLE_DELTA_BOUND_REPUTATION_QUORUM', 'NaN'],
+    ['ORACLE_DELTA_MAX_HELD_UPDATES', '0'],
+    ['ORACLE_DELTA_MAX_HELD_UPDATES', '2.5'],
+    ['ORACLE_DELTA_MAX_HELD_UPDATES', '-10'],
+    ['ORACLE_DELTA_MAX_HELD_UPDATES', 'Infinity'],
+    ['ORACLE_DELTA_QUORUM_TOLERANCE', '-0.01'],
+    ['ORACLE_DELTA_QUORUM_TOLERANCE', '1.01'],
+    ['ORACLE_DELTA_QUORUM_TOLERANCE', 'NaN'],
+    ['ORACLE_DELTA_QUORUM_TOLERANCE', 'secret-token-value'],
+  ])('rejects invalid override %s=%s without silent fallback or echoing raw value', (key, raw) => {
+    let caught: Error | undefined;
+    try {
+      loadDeltaBoundsConfig({ [key]: raw });
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toContain(key);
+    if (raw.length > 4) {
+      expect(caught?.message).not.toContain(raw);
+    }
   });
 });
 

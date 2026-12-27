@@ -42,37 +42,107 @@ describe('failover config', () => {
     });
   });
 
-  it('reads env overrides and ignores garbage', () => {
+  it('reads valid env overrides', () => {
     const config = loadSourceFailoverConfig({
       ORACLE_FAILOVER_WINDOW_SIZE: '10',
       ORACLE_FAILOVER_ERROR_RATE: '0.25',
-      ORACLE_FAILOVER_P95_LATENCY_MS: 'oops',
+      ORACLE_FAILOVER_P95_LATENCY_MS: '1200',
       ORACLE_FAILOVER_STALE_AFTER_MS: '90000',
       ORACLE_FAILOVER_RECOVERY_SUCCESSES: '3',
       ORACLE_FAILOVER_COOLDOWN_MS: '15000',
       ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE: '0.9',
     });
 
-    const base = defaultSourceFailoverConfig();
     expect(config).toEqual({
       windowSize: 10,
       errorRateThreshold: 0.25,
       errorRateUnavailableThreshold: 0.9,
-      latencyP95ThresholdMs: base.latencyP95ThresholdMs,
+      latencyP95ThresholdMs: 1200,
       staleAfterMs: 90_000,
       recoverySuccesses: 3,
       cooldownMs: 15_000,
     });
   });
 
-  it('ignores blank and negative env values', () => {
+  it('keeps defaults when env values are absent or blank', () => {
     const base = defaultSourceFailoverConfig();
     const config = loadSourceFailoverConfig({
       ORACLE_FAILOVER_WINDOW_SIZE: '',
-      ORACLE_FAILOVER_COOLDOWN_MS: '-5',
+      ORACLE_FAILOVER_COOLDOWN_MS: '   ',
+      ORACLE_FAILOVER_ERROR_RATE: undefined,
     });
 
     expect(config).toEqual(base);
+  });
+
+  it('accepts valid boundary values for failover overrides', () => {
+    const config = loadSourceFailoverConfig({
+      ORACLE_FAILOVER_WINDOW_SIZE: '1',
+      ORACLE_FAILOVER_ERROR_RATE: '0',
+      ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE: '1',
+      ORACLE_FAILOVER_P95_LATENCY_MS: '1',
+      ORACLE_FAILOVER_STALE_AFTER_MS: '1',
+      ORACLE_FAILOVER_RECOVERY_SUCCESSES: '1',
+      ORACLE_FAILOVER_COOLDOWN_MS: '0',
+    });
+
+    expect(config).toEqual({
+      windowSize: 1,
+      errorRateThreshold: 0,
+      errorRateUnavailableThreshold: 1,
+      latencyP95ThresholdMs: 1,
+      staleAfterMs: 1,
+      recoverySuccesses: 1,
+      cooldownMs: 0,
+    });
+  });
+
+  it.each([
+    ['ORACLE_FAILOVER_WINDOW_SIZE', '0'],
+    ['ORACLE_FAILOVER_WINDOW_SIZE', '-1'],
+    ['ORACLE_FAILOVER_WINDOW_SIZE', '10.5'],
+    ['ORACLE_FAILOVER_WINDOW_SIZE', 'NaN'],
+    ['ORACLE_FAILOVER_ERROR_RATE', '-0.1'],
+    ['ORACLE_FAILOVER_ERROR_RATE', '1.1'],
+    ['ORACLE_FAILOVER_ERROR_RATE', 'NaN'],
+    ['ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE', '0'],
+    ['ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE', '-0.5'],
+    ['ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE', '1.01'],
+    ['ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE', 'Infinity'],
+    ['ORACLE_FAILOVER_P95_LATENCY_MS', '0'],
+    ['ORACLE_FAILOVER_P95_LATENCY_MS', '-100'],
+    ['ORACLE_FAILOVER_P95_LATENCY_MS', 'oops'],
+    ['ORACLE_FAILOVER_STALE_AFTER_MS', '0'],
+    ['ORACLE_FAILOVER_STALE_AFTER_MS', '-1'],
+    ['ORACLE_FAILOVER_STALE_AFTER_MS', 'NaN'],
+    ['ORACLE_FAILOVER_RECOVERY_SUCCESSES', '0'],
+    ['ORACLE_FAILOVER_RECOVERY_SUCCESSES', '2.5'],
+    ['ORACLE_FAILOVER_RECOVERY_SUCCESSES', '-3'],
+    ['ORACLE_FAILOVER_COOLDOWN_MS', '-5'],
+    ['ORACLE_FAILOVER_COOLDOWN_MS', 'Infinity'],
+    ['ORACLE_FAILOVER_COOLDOWN_MS', 'secret-leak-probe'],
+  ])('rejects invalid override %s=%s without silent fallback or echoing raw value', (key, raw) => {
+    let caught: Error | undefined;
+    try {
+      loadSourceFailoverConfig({ [key]: raw });
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toContain(key);
+    if (raw.length > 4) {
+      expect(caught?.message).not.toContain(raw);
+    }
+  });
+
+  it('rejects error-rate threshold exceeding unavailable threshold', () => {
+    expect(() =>
+      loadSourceFailoverConfig({
+        ORACLE_FAILOVER_ERROR_RATE: '0.8',
+        ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE: '0.5',
+      })
+    ).toThrow(/ORACLE_FAILOVER_ERROR_RATE.*ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE/);
   });
 });
 

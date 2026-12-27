@@ -25,6 +25,13 @@
  * anti-flap).
  */
 
+import {
+  readFractionEnv,
+  readNonNegativeNumberEnv,
+  readPositiveIntegerEnv,
+  readPositiveNumberEnv,
+} from './riskConfigValidation';
+
 export type SourceHealthState = 'healthy' | 'degraded' | 'unavailable';
 
 /** Stable numeric encoding for the `oracle_source_health_state` gauge. */
@@ -63,15 +70,6 @@ export function defaultSourceFailoverConfig(): SourceFailoverConfig {
   };
 }
 
-function readNumber(env: Record<string, string | undefined>, key: string): number | undefined {
-  const raw = env[key];
-  if (raw === undefined || raw.trim() === '') {
-    return undefined;
-  }
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
 /**
  * Env overrides: ORACLE_FAILOVER_WINDOW_SIZE, ORACLE_FAILOVER_ERROR_RATE,
  * ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE, ORACLE_FAILOVER_P95_LATENCY_MS,
@@ -82,18 +80,28 @@ export function loadSourceFailoverConfig(
   env: Record<string, string | undefined> = process.env
 ): SourceFailoverConfig {
   const base = defaultSourceFailoverConfig();
+  const errorRateThreshold =
+    readFractionEnv(env, 'ORACLE_FAILOVER_ERROR_RATE') ?? base.errorRateThreshold;
+  const errorRateUnavailableThreshold =
+    readFractionEnv(env, 'ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE', { minExclusive: true }) ??
+    base.errorRateUnavailableThreshold;
+
+  if (errorRateThreshold > errorRateUnavailableThreshold) {
+    throw new Error(
+      'Invalid oracle configuration: ORACLE_FAILOVER_ERROR_RATE must be <= ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE'
+    );
+  }
+
   return {
-    windowSize: readNumber(env, 'ORACLE_FAILOVER_WINDOW_SIZE') ?? base.windowSize,
-    errorRateThreshold: readNumber(env, 'ORACLE_FAILOVER_ERROR_RATE') ?? base.errorRateThreshold,
-    errorRateUnavailableThreshold:
-      readNumber(env, 'ORACLE_FAILOVER_ERROR_RATE_UNAVAILABLE') ??
-      base.errorRateUnavailableThreshold,
+    windowSize: readPositiveIntegerEnv(env, 'ORACLE_FAILOVER_WINDOW_SIZE') ?? base.windowSize,
+    errorRateThreshold,
+    errorRateUnavailableThreshold,
     latencyP95ThresholdMs:
-      readNumber(env, 'ORACLE_FAILOVER_P95_LATENCY_MS') ?? base.latencyP95ThresholdMs,
-    staleAfterMs: readNumber(env, 'ORACLE_FAILOVER_STALE_AFTER_MS') ?? base.staleAfterMs,
+      readPositiveNumberEnv(env, 'ORACLE_FAILOVER_P95_LATENCY_MS') ?? base.latencyP95ThresholdMs,
+    staleAfterMs: readPositiveNumberEnv(env, 'ORACLE_FAILOVER_STALE_AFTER_MS') ?? base.staleAfterMs,
     recoverySuccesses:
-      readNumber(env, 'ORACLE_FAILOVER_RECOVERY_SUCCESSES') ?? base.recoverySuccesses,
-    cooldownMs: readNumber(env, 'ORACLE_FAILOVER_COOLDOWN_MS') ?? base.cooldownMs,
+      readPositiveIntegerEnv(env, 'ORACLE_FAILOVER_RECOVERY_SUCCESSES') ?? base.recoverySuccesses,
+    cooldownMs: readNonNegativeNumberEnv(env, 'ORACLE_FAILOVER_COOLDOWN_MS') ?? base.cooldownMs,
   };
 }
 
