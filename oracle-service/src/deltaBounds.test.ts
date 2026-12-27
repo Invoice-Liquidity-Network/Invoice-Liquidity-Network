@@ -241,9 +241,224 @@ describe('DeltaBoundsGuard', () => {
       expect(guard.getStats().rejected).toBe(1);
     });
 
-    it('returns undefined for an unknown id', () => {
-      const { guard } = heldSpike();
+    it('returns undefined for an unknown or already-resolved id', () => {
+      const { guard, id } = heldSpike();
       expect(guard.resolveHeldUpdate('hold-does-not-exist', 'accepted')).toBeUndefined();
+      expect(guard.resolveHeldUpdate(id, 'accepted')).toMatchObject({
+        id,
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(guard.resolveHeldUpdate(id, 'rejected')).toBeUndefined();
+      expect(guard.lastPublishedValue(composite)).toBe(90);
+    });
+
+    it('prevents rejecting a stale older hold from overwriting a newer accepted hold (reverse order)', () => {
+      const guard = new DeltaBoundsGuard();
+      guard.assess(composite, 20, [], NOW);
+      const first = guard.assess(composite, 90, [], NOW + 1);
+      const second = guard.assess(composite, 80, [], NOW + 2);
+      if (first.decision !== 'hold' || second.decision !== 'hold')
+        throw new Error('expected holds');
+
+      // Operator resolves the newer hold first, publishing 80.
+      const r2 = guard.resolveHeldUpdate(second.heldId, 'accepted');
+      expect(r2).toMatchObject({
+        id: second.heldId,
+        resolution: 'accepted',
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(guard.lastPublishedValue(composite)).toBe(80);
+
+      // Resolving the older hold afterwards (reject) must not roll back 80 to 20.
+      const r1 = guard.resolveHeldUpdate(first.heldId, 'rejected');
+      expect(r1).toMatchObject({
+        id: first.heldId,
+        resolution: 'rejected',
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(guard.lastPublishedValue(composite)).toBe(80);
+      expect(guard.getHeldUpdates()).toEqual([]);
+      expect(guard.getStats()).toMatchObject({ accepted: 1, rejected: 0, staleResolutions: 1 });
+    });
+
+    it('prevents accepting a stale older hold from overwriting a newer accepted hold (reverse order)', () => {
+      const guard = new DeltaBoundsGuard();
+      guard.assess(composite, 20, [], NOW);
+      const first = guard.assess(composite, 90, [], NOW + 1);
+      const second = guard.assess(composite, 80, [], NOW + 2);
+      if (first.decision !== 'hold' || second.decision !== 'hold')
+        throw new Error('expected holds');
+
+      guard.resolveHeldUpdate(second.heldId, 'accepted');
+      expect(guard.lastPublishedValue(composite)).toBe(80);
+
+      const staleAccept = guard.resolveHeldUpdate(first.heldId, 'accepted');
+      expect(staleAccept).toMatchObject({
+        id: first.heldId,
+        resolution: 'accepted',
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(guard.lastPublishedValue(composite)).toBe(80);
+      expect(guard.getStats()).toMatchObject({ accepted: 1, staleResolutions: 1 });
+    });
+
+    it('handles oldest-first resolution deterministically across accept/reject combinations', () => {
+      // Oldest accepted, then newer rejected -> stale reject cannot revert accepted value.
+      const g1 = new DeltaBoundsGuard();
+      g1.assess(composite, 20, [], NOW);
+      const h1a = g1.assess(composite, 90, [], NOW + 1);
+      const h1b = g1.assess(composite, 80, [], NOW + 2);
+      if (h1a.decision !== 'hold' || h1b.decision !== 'hold') throw new Error('expected holds');
+
+      expect(g1.resolveHeldUpdate(h1a.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g1.lastPublishedValue(composite)).toBe(90);
+      expect(g1.resolveHeldUpdate(h1b.heldId, 'rejected')).toMatchObject({
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(g1.lastPublishedValue(composite)).toBe(90);
+
+      // Oldest accepted, then newer accepted -> newer hold deterministically supersedes older hold.
+      const g2 = new DeltaBoundsGuard();
+      g2.assess(composite, 20, [], NOW);
+      const h2a = g2.assess(composite, 90, [], NOW + 1);
+      const h2b = g2.assess(composite, 80, [], NOW + 2);
+      if (h2a.decision !== 'hold' || h2b.decision !== 'hold') throw new Error('expected holds');
+
+      expect(g2.resolveHeldUpdate(h2a.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g2.resolveHeldUpdate(h2b.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g2.lastPublishedValue(composite)).toBe(80);
+
+      // Oldest rejected (no change to frozen 20), then newer accepted -> publishes 80.
+      const g3 = new DeltaBoundsGuard();
+      g3.assess(composite, 20, [], NOW);
+      const h3a = g3.assess(composite, 90, [], NOW + 1);
+      const h3b = g3.assess(composite, 80, [], NOW + 2);
+      if (h3a.decision !== 'hold' || h3b.decision !== 'hold') throw new Error('expected holds');
+
+      expect(g3.resolveHeldUpdate(h3a.heldId, 'rejected')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g3.resolveHeldUpdate(h3b.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g3.lastPublishedValue(composite)).toBe(80);
+    });
+
+    it('prevents an older hold from overwriting a newer in-bound publish', () => {
+      const guard = new DeltaBoundsGuard();
+      guard.assess(composite, 20, [], NOW);
+      const held = guard.assess(composite, 90, [], NOW + 1);
+      if (held.decision !== 'hold') throw new Error('expected hold');
+
+      // A legitimate within-bound update subsequently advances published state to 35.
+      expect(guard.assess(composite, 35, [], NOW + 2)).toEqual({ decision: 'publish' });
+      expect(guard.lastPublishedValue(composite)).toBe(35);
+
+      const resolved = guard.resolveHeldUpdate(held.heldId, 'rejected');
+      expect(resolved).toMatchObject({
+        id: held.heldId,
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(guard.lastPublishedValue(composite)).toBe(35);
+    });
+
+    it('preserves worsening-change safety across multi-hold resolution orders', () => {
+      // Order 1: worsening hold rejected first reverts to 90 and marks subsequent hold built on 20 stale.
+      const g1 = new DeltaBoundsGuard();
+      g1.assess(composite, 90, [], NOW);
+      const drop1 = g1.assess(composite, 20, [], NOW + 1);
+      const rebound1 = g1.assess(composite, 85, [], NOW + 2);
+      if (drop1.decision !== 'hold' || rebound1.decision !== 'hold')
+        throw new Error('expected holds');
+      expect(g1.lastPublishedValue(composite)).toBe(20);
+
+      expect(g1.resolveHeldUpdate(drop1.heldId, 'rejected')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g1.lastPublishedValue(composite)).toBe(90);
+      expect(g1.resolveHeldUpdate(rebound1.heldId, 'rejected')).toMatchObject({
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(g1.lastPublishedValue(composite)).toBe(90);
+
+      // Order 2: later rebound accepted first publishes 85; rejecting older worsening hold must not overwrite 85 with 90.
+      const g2 = new DeltaBoundsGuard();
+      g2.assess(composite, 90, [], NOW);
+      const drop2 = g2.assess(composite, 20, [], NOW + 1);
+      const rebound2 = g2.assess(composite, 85, [], NOW + 2);
+      if (drop2.decision !== 'hold' || rebound2.decision !== 'hold')
+        throw new Error('expected holds');
+
+      expect(g2.resolveHeldUpdate(rebound2.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(g2.lastPublishedValue(composite)).toBe(85);
+      expect(g2.resolveHeldUpdate(drop2.heldId, 'rejected')).toMatchObject({
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(g2.lastPublishedValue(composite)).toBe(85);
+    });
+
+    it('keeps different feed and subject keys completely independent', () => {
+      const otherSubject = { feed: 'composite-trust' as const, subject: 'GOTHERPAYER' };
+      const otherFeed = { feed: 'reputation' as const, subject: TEST_PAYER };
+      const guard = new DeltaBoundsGuard();
+
+      guard.assess(composite, 20, [], NOW);
+      guard.assess(otherSubject, 30, [], NOW);
+      guard.assess(otherFeed, 40, [], NOW);
+
+      const hMain = guard.assess(composite, 90, [], NOW + 1);
+      const hOtherSub = guard.assess(otherSubject, 95, [], NOW + 1);
+      const hOtherFeed = guard.assess(otherFeed, 95, [], NOW + 1);
+      if (
+        hMain.decision !== 'hold' ||
+        hOtherSub.decision !== 'hold' ||
+        hOtherFeed.decision !== 'hold'
+      ) {
+        throw new Error('expected holds');
+      }
+
+      // Advance composite with a newer publish; other keys must still resolve cleanly.
+      guard.assess(composite, 35, [], NOW + 2);
+
+      expect(guard.resolveHeldUpdate(hMain.heldId, 'rejected')).toMatchObject({
+        stale: true,
+        appliedToPublished: false,
+      });
+      expect(guard.resolveHeldUpdate(hOtherSub.heldId, 'accepted')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+      expect(guard.resolveHeldUpdate(hOtherFeed.heldId, 'rejected')).toMatchObject({
+        stale: false,
+        appliedToPublished: true,
+      });
+
+      expect(guard.lastPublishedValue(composite)).toBe(35);
+      expect(guard.lastPublishedValue(otherSubject)).toBe(95);
+      expect(guard.lastPublishedValue(otherFeed)).toBe(40);
     });
   });
 });
