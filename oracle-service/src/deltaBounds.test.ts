@@ -78,6 +78,126 @@ describe('delta bounds config', () => {
     const defaults = defaultDeltaBoundsConfig().bounds.reputation;
     expect(config.bounds.reputation).toEqual(defaults);
   });
+
+  it('allocates distinct bound objects per feed in defaultDeltaBoundsConfig', () => {
+    const config = defaultDeltaBoundsConfig();
+
+    expect(config.bounds.history).toEqual({
+      maxRelativeDelta: 0.5,
+      maxAbsoluteDelta: 40,
+      quorumSize: 2,
+    });
+    expect(config.bounds.reputation).toEqual({
+      maxRelativeDelta: 0.5,
+      maxAbsoluteDelta: 40,
+      quorumSize: 2,
+    });
+    expect(config.bounds.external).toEqual({
+      maxRelativeDelta: 0.5,
+      maxAbsoluteDelta: 40,
+      quorumSize: 2,
+    });
+
+    for (let i = 0; i < SIGNAL_FEEDS.length; i++) {
+      for (let j = i + 1; j < SIGNAL_FEEDS.length; j++) {
+        expect(config.bounds[SIGNAL_FEEDS[i]]).not.toBe(config.bounds[SIGNAL_FEEDS[j]]);
+      }
+    }
+
+    // Mutating one feed's default bound directly must not bleed into siblings.
+    config.bounds.history.maxAbsoluteDelta = 12;
+    expect(config.bounds.reputation.maxAbsoluteDelta).toBe(40);
+    expect(config.bounds.external.maxAbsoluteDelta).toBe(40);
+  });
+
+  it.each([
+    {
+      feed: 'history' as const,
+      env: { ORACLE_DELTA_BOUND_HISTORY_RELATIVE: '0.15' },
+      expected: { maxRelativeDelta: 0.15, maxAbsoluteDelta: 40, quorumSize: 2 },
+    },
+    {
+      feed: 'history' as const,
+      env: { ORACLE_DELTA_BOUND_HISTORY_ABSOLUTE: '12' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 12, quorumSize: 2 },
+    },
+    {
+      feed: 'history' as const,
+      env: { ORACLE_DELTA_BOUND_HISTORY_QUORUM: '4' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 40, quorumSize: 4 },
+    },
+    {
+      feed: 'reputation' as const,
+      env: { ORACLE_DELTA_BOUND_REPUTATION_RELATIVE: '0.2' },
+      expected: { maxRelativeDelta: 0.2, maxAbsoluteDelta: 40, quorumSize: 2 },
+    },
+    {
+      feed: 'reputation' as const,
+      env: { ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE: '18' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 18, quorumSize: 2 },
+    },
+    {
+      feed: 'reputation' as const,
+      env: { ORACLE_DELTA_BOUND_REPUTATION_QUORUM: '3' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 40, quorumSize: 3 },
+    },
+    {
+      feed: 'external' as const,
+      env: { ORACLE_DELTA_BOUND_EXTERNAL_RELATIVE: '0.35' },
+      expected: { maxRelativeDelta: 0.35, maxAbsoluteDelta: 40, quorumSize: 2 },
+    },
+    {
+      feed: 'external' as const,
+      env: { ORACLE_DELTA_BOUND_EXTERNAL_ABSOLUTE: '22' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 22, quorumSize: 2 },
+    },
+    {
+      feed: 'external' as const,
+      env: { ORACLE_DELTA_BOUND_EXTERNAL_QUORUM: '5' },
+      expected: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 40, quorumSize: 5 },
+    },
+  ])(
+    'isolates a single $feed env override ($env) without mutating any other feed',
+    ({ feed, env, expected }) => {
+      const defaults = defaultDeltaBoundsConfig();
+      const loaded = loadDeltaBoundsConfig(env);
+
+      expect(loaded.bounds[feed]).toEqual(expected);
+
+      for (const other of SIGNAL_FEEDS) {
+        if (other === feed) continue;
+        expect(loaded.bounds[other]).toEqual(defaults.bounds[other]);
+        expect(loaded.bounds[other]).not.toBe(loaded.bounds[feed]);
+      }
+    }
+  );
+
+  it('composes simultaneous overrides across history, reputation, and external independently', () => {
+    const defaults = defaultDeltaBoundsConfig();
+    const loaded = loadDeltaBoundsConfig({
+      ORACLE_DELTA_BOUND_HISTORY_RELATIVE: '0.1',
+      ORACLE_DELTA_BOUND_REPUTATION_ABSOLUTE: '15',
+      ORACLE_DELTA_BOUND_EXTERNAL_QUORUM: '4',
+    });
+
+    expect(loaded.bounds.history).toEqual({
+      maxRelativeDelta: 0.1,
+      maxAbsoluteDelta: 40,
+      quorumSize: 2,
+    });
+    expect(loaded.bounds.reputation).toEqual({
+      maxRelativeDelta: 0.5,
+      maxAbsoluteDelta: 15,
+      quorumSize: 2,
+    });
+    expect(loaded.bounds.external).toEqual({
+      maxRelativeDelta: 0.5,
+      maxAbsoluteDelta: 40,
+      quorumSize: 4,
+    });
+    expect(loaded.bounds.kyb).toEqual(defaults.bounds.kyb);
+    expect(loaded.bounds['composite-trust']).toEqual(defaults.bounds['composite-trust']);
+  });
 });
 
 describe('DeltaBoundsGuard', () => {

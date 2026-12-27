@@ -58,12 +58,16 @@ export interface DeltaBoundsConfig {
 /** Defaults tuned for 0..100 point signals; the composite trust score is the
  * tightest because it is what the protocol consumes. */
 export function defaultDeltaBoundsConfig(): DeltaBoundsConfig {
-  const wide: FeedBound = { maxRelativeDelta: 0.5, maxAbsoluteDelta: 40, quorumSize: 2 };
+  const createWideBound = (): FeedBound => ({
+    maxRelativeDelta: 0.5,
+    maxAbsoluteDelta: 40,
+    quorumSize: 2,
+  });
   return {
     bounds: {
-      history: wide,
-      reputation: wide,
-      external: wide,
+      history: createWideBound(),
+      reputation: createWideBound(),
+      external: createWideBound(),
       kyb: { maxRelativeDelta: 0.5, maxAbsoluteDelta: 100, quorumSize: 2 },
       'composite-trust': { maxRelativeDelta: 0.25, maxAbsoluteDelta: 25, quorumSize: 2 },
     },
@@ -95,9 +99,11 @@ export function loadDeltaBoundsConfig(
   for (const feed of SIGNAL_FEEDS) {
     const prefix = `ORACLE_DELTA_BOUND_${feed.toUpperCase().replace(/-/g, '_')}`;
     const bound = config.bounds[feed];
-    bound.maxRelativeDelta = readNumber(env, `${prefix}_RELATIVE`) ?? bound.maxRelativeDelta;
-    bound.maxAbsoluteDelta = readNumber(env, `${prefix}_ABSOLUTE`) ?? bound.maxAbsoluteDelta;
-    bound.quorumSize = readNumber(env, `${prefix}_QUORUM`) ?? bound.quorumSize;
+    config.bounds[feed] = {
+      maxRelativeDelta: readNumber(env, `${prefix}_RELATIVE`) ?? bound.maxRelativeDelta,
+      maxAbsoluteDelta: readNumber(env, `${prefix}_ABSOLUTE`) ?? bound.maxAbsoluteDelta,
+      quorumSize: readNumber(env, `${prefix}_QUORUM`) ?? bound.quorumSize,
+    };
   }
 
   config.maxHeldUpdates = readNumber(env, 'ORACLE_DELTA_MAX_HELD_UPDATES') ?? config.maxHeldUpdates;
