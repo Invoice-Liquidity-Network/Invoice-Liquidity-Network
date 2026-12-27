@@ -79,6 +79,16 @@ export const COMPOSITION_POLICY_VERSION = 'heuristic-blocking-v1';
  */
 export const EXTERNAL_STALENESS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
+/**
+ * Maximum amount an external attestation's `checkedAt` timestamp may lie in
+ * the future relative to the oracle's clock before it is rejected as invalid.
+ *
+ * A modest 5-minute window absorbs normal NTP clock skew between the oracle
+ * and third-party KYB providers while preventing far-future or forged
+ * timestamps from bypassing staleness enforcement.
+ */
+export const EXTERNAL_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000; // 5 minutes
+
 /** Minimum trust score for a verified verdict. */
 export const MIN_TRUST_SCORE = 70;
 
@@ -110,14 +120,89 @@ function round(value: number, digits = 4): number {
   return Math.round(value * factor) / factor;
 }
 
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) {
+    return false;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day <= daysInMonth;
+}
+
+/**
+ * Strictly parse an ISO-8601 `checkedAt` timestamp into epoch milliseconds.
+ * Rejects blank strings, non-ISO formats, and impossible calendar dates
+ * (e.g. `2026-02-30T00:00:00Z`) that `Date.parse` would otherwise roll over.
+ */
+function parseCheckedAtMs(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const dateOnlyMatch = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    if (!isValidCalendarDate(year, month, day)) {
+      return null;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  const dateTimeMatch = ISO_DATETIME_RE.exec(trimmed);
+  if (!dateTimeMatch) {
+    return null;
+  }
+
+  const year = Number(dateTimeMatch[1]);
+  const month = Number(dateTimeMatch[2]);
+  const day = Number(dateTimeMatch[3]);
+  const hour = Number(dateTimeMatch[4]);
+  const minute = Number(dateTimeMatch[5]);
+  const second = dateTimeMatch[6] !== undefined ? Number(dateTimeMatch[6]) : 0;
+
+  if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function sanitizeTimestampForReason(raw: string): string {
+  const cleaned = raw.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim();
+  if (!cleaned) {
+    return '<empty>';
+  }
+  return cleaned.length > 64 ? `${cleaned.slice(0, 64)}…` : cleaned;
+}
+
 /**
  * Normalize a provider result (or its absence) into the reported sub-signal.
  *
- * Staleness guard: when `checkedAt` is set and the attestation is older than
- * `maxAgeMs` (default `EXTERNAL_STALENESS_MAX_AGE_MS`), the status is
- * downgraded to `'unknown'` so a stale `verified` cannot silently continue to
- * add a confidence bonus.  The original `checkedAt` timestamp is preserved for
- * audit purposes; a `reasons` entry is appended to record the downgrade.
+ * Timestamp freshness policy (evaluated against a single `now` clock):
+ *   - **Valid recent `checkedAt`** (`now - checkedAtMs <= maxAgeMs` and
+ *     `checkedAtMs - now <= maxFutureSkewMs`): preserves reported status.
+ *   - **Stale `checkedAt`** (`now - checkedAtMs > maxAgeMs`): downgraded to
+ *     `'unknown'`; original `checkedAt` preserved and staleness reason recorded.
+ *   - **Future `checkedAt`** (`checkedAtMs - now > maxFutureSkewMs`, default
+ *     `EXTERNAL_MAX_FUTURE_SKEW_MS` = 5 minutes for modest clock skew):
+ *     downgraded to `'unknown'`; original `checkedAt` preserved and skew reason
+ *     recorded.
+ *   - **Malformed supplied `checkedAt`** (empty, blank, unparseable, or invalid
+ *     calendar date): cannot remain `'verified'` (downgraded to `'unknown'`);
+ *     original `checkedAt` preserved and sanitized reason recorded.
+ *   - **Missing `checkedAt`** (`undefined`): distinguished from malformed
+ *     timestamps. By default (`requireCheckedAt: false`), omitted timestamps
+ *     preserve the provider's status for backward compatibility with providers
+ *     that do not emit `checkedAt`. When `requireCheckedAt: true`, a missing
+ *     timestamp is downgraded to `'unknown'` with an explicit audit reason.
  *
  * "Provider throws" case: callers that catch a thrown error must pass
  * `undefined` (or a result with `status: 'unknown'`).  Passing `undefined`
@@ -126,7 +211,12 @@ function round(value: number, digits = 4): number {
  */
 export function toExternalSignal(
   external: ExternalVerificationResult | undefined,
-  opts: { maxAgeMs?: number; now?: number } = {}
+  opts: {
+    maxAgeMs?: number;
+    maxFutureSkewMs?: number;
+    requireCheckedAt?: boolean;
+    now?: number;
+  } = {}
 ): OracleExternalSignal {
   if (!external) {
     return {
@@ -139,19 +229,38 @@ export function toExternalSignal(
   }
 
   const maxAgeMs = opts.maxAgeMs ?? EXTERNAL_STALENESS_MAX_AGE_MS;
+  const maxFutureSkewMs = opts.maxFutureSkewMs ?? EXTERNAL_MAX_FUTURE_SKEW_MS;
+  const requireCheckedAt = opts.requireCheckedAt ?? false;
   const now = opts.now ?? Date.now();
 
   let { status } = external;
   const reasons = [...(external.reasons ?? [])];
 
-  if (external.checkedAt) {
-    const checkedAtMs = new Date(external.checkedAt).getTime();
-    if (Number.isFinite(checkedAtMs) && now - checkedAtMs > maxAgeMs) {
+  if (external.checkedAt !== undefined) {
+    const checkedAtMs =
+      typeof external.checkedAt === 'string' ? parseCheckedAtMs(external.checkedAt) : null;
+
+    if (checkedAtMs === null) {
+      status = 'unknown';
+      reasons.push(
+        `External attestation has malformed checkedAt timestamp (${sanitizeTimestampForReason(
+          String(external.checkedAt)
+        )}); treated as unknown.`
+      );
+    } else if (now - checkedAtMs > maxAgeMs) {
       status = 'unknown';
       reasons.push(
         `External attestation is stale (checkedAt ${external.checkedAt}); treated as unknown.`
       );
+    } else if (checkedAtMs - now > maxFutureSkewMs) {
+      status = 'unknown';
+      reasons.push(
+        `External attestation timestamp is in the future beyond clock-skew tolerance (checkedAt ${external.checkedAt}); treated as unknown.`
+      );
     }
+  } else if (requireCheckedAt && status !== 'unknown') {
+    status = 'unknown';
+    reasons.push('External attestation is missing checkedAt timestamp; treated as unknown.');
   }
 
   return {
@@ -172,10 +281,7 @@ export function toExternalSignal(
  * Kept separate from the verdict so the confidence adjustment is testable in
  * isolation, and so `baseConfidence` can be reported next to the composed one.
  */
-export function composeConfidence(
-  baseConfidence: number,
-  external: OracleExternalSignal
-): number {
+export function composeConfidence(baseConfidence: number, external: OracleExternalSignal): number {
   if (external.status === 'verified') {
     // A provider that reports its own confidence scales the bonus by it, so a
     // hedged attestation does not count the same as a firm one.
@@ -204,6 +310,16 @@ export interface ComposeVerdictInput {
    * manipulation.
    */
   externalMaxAgeMs?: number;
+  /**
+   * Maximum allowed future clock skew for external `checkedAt` timestamps.
+   * Defaults to `EXTERNAL_MAX_FUTURE_SKEW_MS` (5 minutes).
+   */
+  externalMaxFutureSkewMs?: number;
+  /**
+   * When true, an external attestation with a missing (`undefined`) `checkedAt`
+   * timestamp is downgraded to `unknown` rather than trusted.
+   */
+  requireExternalCheckedAt?: boolean;
   /** Inject a fake clock for deterministic staleness tests. */
   now?: number;
 }
@@ -221,6 +337,8 @@ export interface ComposedVerdict {
 export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
   const external = toExternalSignal(input.external, {
     maxAgeMs: input.externalMaxAgeMs,
+    maxFutureSkewMs: input.externalMaxFutureSkewMs,
+    requireCheckedAt: input.requireExternalCheckedAt,
     now: input.now,
   });
   const composedConfidence = composeConfidence(input.baseConfidence, external);
@@ -286,7 +404,9 @@ export function composeVerdict(input: ComposeVerdictInput): ComposedVerdict {
   }
   if (composedConfidence !== round(input.baseConfidence)) {
     evidence.push(
-      `Confidence adjusted by external signal: ${round(input.baseConfidence)} → ${composedConfidence}`
+      `Confidence adjusted by external signal: ${round(
+        input.baseConfidence
+      )} → ${composedConfidence}`
     );
   }
   evidence.push(`Composition outcome: ${outcome} — ${rationale}`);

@@ -30,11 +30,7 @@ import type {
 } from './types';
 import type { OracleMetrics } from './metrics';
 import { AGGREGATE_SLO_MS, FETCH_SLO_MS, PUBLISH_SLO_MS } from './metrics';
-import {
-  buildOracleCacheKey,
-  buildOraclePayerKeyPrefix,
-  resolveCacheTtlSeconds,
-} from './cache';
+import { buildOracleCacheKey, buildOraclePayerKeyPrefix, resolveCacheTtlSeconds } from './cache';
 import {
   buildCanonicalInvoicePayload,
   checkPayerSubstitution,
@@ -413,6 +409,7 @@ export function assessOracleRequest(input: OracleAssessmentInput): OracleAssessm
     fraudSignals: computed.fraudSignals,
     isFresh,
     external: input.external,
+    now: input.nowMs,
   });
   // The KYB provider (#868) is a blocking gate, unlike the advisory external
   // signal composed above: an explicit KYB rejection must deny the verdict.
@@ -421,7 +418,9 @@ export function assessOracleRequest(input: OracleAssessmentInput): OracleAssessm
   let kybPassed = true;
   if (input.kybResult) {
     computed.evidence.push(
-      `KYB verification (${input.kybResult.provider}): ${input.kybResult.isVerified ? 'VERIFIED' : 'UNVERIFIED'} - Business: ${input.kybResult.businessName || 'N/A'}`
+      `KYB verification (${input.kybResult.provider}): ${
+        input.kybResult.isVerified ? 'VERIFIED' : 'UNVERIFIED'
+      } - Business: ${input.kybResult.businessName || 'N/A'}`
     );
     if (input.kybResult.signals && input.kybResult.signals.length > 0) {
       computed.evidence.push(`KYB signals: ${input.kybResult.signals.join('; ')}`);
@@ -688,10 +687,10 @@ export class OracleVerifier {
     const status: KYBProvenance['status'] = !this.kybProvider
       ? 'not-configured'
       : !input.kybResult
-        ? 'unavailable'
-        : input.kybResult.isVerified
-          ? 'verified'
-          : 'unverified';
+      ? 'unavailable'
+      : input.kybResult.isVerified
+      ? 'verified'
+      : 'unverified';
     const provider =
       input.kybResult?.provider ??
       input.prior?.provider ??
@@ -735,7 +734,9 @@ export class OracleVerifier {
     }
     const observedMs =
       kybTimestampToMs(response.kybResult.verifiedAt) || Date.parse(response.generatedAt);
-    return !Number.isFinite(observedMs) || observedMs <= 0 || nowMs - observedMs >= this.kybDecisionTtlMs;
+    return (
+      !Number.isFinite(observedMs) || observedMs <= 0 || nowMs - observedMs >= this.kybDecisionTtlMs
+    );
   }
 
   /**
@@ -1177,10 +1178,10 @@ function reputationNumber(value: unknown, field: string): number {
     typeof value === 'number'
       ? value
       : typeof value === 'bigint'
-        ? Number(value)
-        : typeof value === 'string' && value.trim() !== ''
-          ? Number(value)
-          : NaN;
+      ? Number(value)
+      : typeof value === 'string' && value.trim() !== ''
+      ? Number(value)
+      : NaN;
   if (!Number.isFinite(n)) {
     throw new Error(`Malformed reputation field "${field}"`);
   }
