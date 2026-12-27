@@ -130,6 +130,18 @@ export interface HeldDeltaUpdate {
   bound: number;
   confirmingSources: string[];
   heldAtMs: number;
+  /** Monotonic per-key sequence assigned when this hold was recorded. */
+  sequence: number;
+  /** Per-key published sequence active when this hold was recorded. */
+  basePublishedSequence: number;
+}
+
+export interface ResolvedHeldDeltaUpdate extends HeldDeltaUpdate {
+  resolution: 'accepted' | 'rejected';
+  /** True when a newer publish or resolution superseded this hold, leaving published state unchanged. */
+  stale: boolean;
+  /** True when this resolution updated or confirmed the current published value. */
+  appliedToPublished: boolean;
 }
 
 export type DeltaBoundsDecision =
@@ -160,6 +172,8 @@ export interface DeltaBoundsStats {
   /** Resolutions applied by an operator, by outcome. */
   accepted: number;
   rejected: number;
+  /** Resolutions that were superseded by newer published state and left published untouched. */
+  staleResolutions: number;
 }
 
 function guardKey(key: DeltaBoundsKey): string {
@@ -169,6 +183,8 @@ function guardKey(key: DeltaBoundsKey): string {
 export class DeltaBoundsGuard {
   private readonly config: DeltaBoundsConfig;
   private readonly published = new Map<string, number>();
+  private readonly keySequence = new Map<string, number>();
+  private readonly publishedSequence = new Map<string, number>();
   private readonly held: HeldDeltaUpdate[] = [];
   private holdSeq = 0;
   private totalHeld = 0;
@@ -176,6 +192,7 @@ export class DeltaBoundsGuard {
   private totalQuorumPublished = 0;
   private accepted = 0;
   private rejected = 0;
+  private staleResolutions = 0;
 
   constructor(config: DeltaBoundsConfig = defaultDeltaBoundsConfig()) {
     this.config = config;
@@ -205,7 +222,9 @@ export class DeltaBoundsGuard {
     const delta = previous === undefined ? 0 : Math.abs(proposedValue - previous);
 
     if (previous === undefined || delta <= bound) {
+      const seq = this.nextKeySequence(id);
       this.published.set(id, proposedValue);
+      this.publishedSequence.set(id, seq);
       return { decision: 'publish' };
     }
 
@@ -215,7 +234,9 @@ export class DeltaBoundsGuard {
     const confirmingSources = confirming.map((c) => c.source);
 
     if (confirming.length >= boundConfig.quorumSize) {
+      const seq = this.nextKeySequence(id);
       this.published.set(id, proposedValue);
+      this.publishedSequence.set(id, seq);
       this.totalQuorumPublished += 1;
       return { decision: 'publish-quorum', delta, bound, confirmingSources };
     }
@@ -224,10 +245,13 @@ export class DeltaBoundsGuard {
     // direction. Direction decides only what gets *published*, never what gets
     // recorded — a frozen "clean" masking a sudden deterioration would be the
     // single worst failure mode this guard could have.
+    const seq = this.nextKeySequence(id);
     const worsening = proposedValue < previous;
     if (worsening) {
       this.published.set(id, proposedValue);
+      this.publishedSequence.set(id, seq);
     }
+    const basePublishedSequence = this.publishedSequence.get(id) ?? 0;
     this.holdSeq += 1;
     const held: HeldDeltaUpdate = {
       id: `hold-${this.holdSeq}`,
@@ -239,6 +263,8 @@ export class DeltaBoundsGuard {
       bound,
       confirmingSources,
       heldAtMs: nowMs,
+      sequence: seq,
+      basePublishedSequence,
     };
     this.held.push(held);
     this.totalHeld += 1;
@@ -274,30 +300,78 @@ export class DeltaBoundsGuard {
       totalQuorumPublished: this.totalQuorumPublished,
       accepted: this.accepted,
       rejected: this.rejected,
+      staleResolutions: this.staleResolutions,
     };
   }
 
   /**
    * Explicit human resolution of a held update — the only way a hold leaves
-   * the queue. Accepting publishes the held value; rejecting reverts the
-   * published value to what it was before the hold. Returns the resolved
-   * update, or undefined when the id is unknown.
+   * the queue. Resolution is checked against the key's current published
+   * sequence so resolving a stale older hold cannot overwrite a newer
+   * published value. Returns the resolved update with explicit `stale` and
+   * `appliedToPublished` flags, or undefined when the id is unknown.
    */
-  resolveHeldUpdate(id: string, resolution: 'accepted' | 'rejected'): HeldDeltaUpdate | undefined {
+  resolveHeldUpdate(
+    id: string,
+    resolution: 'accepted' | 'rejected'
+  ): ResolvedHeldDeltaUpdate | undefined {
     const index = this.held.findIndex((update) => update.id === id);
     if (index === -1) {
       return undefined;
     }
     const [update] = this.held.splice(index, 1);
     const key = `${update.feed}:${update.subject}`;
+    const currentPublishedSeq = this.publishedSequence.get(key) ?? 0;
+
     if (resolution === 'accepted') {
+      if (currentPublishedSeq > update.sequence) {
+        this.staleResolutions += 1;
+        return {
+          ...update,
+          resolution,
+          stale: true,
+          appliedToPublished: false,
+        };
+      }
       this.published.set(key, update.proposedValue);
+      this.publishedSequence.set(key, update.sequence);
       this.accepted += 1;
-    } else {
-      this.published.set(key, update.lastPublishedValue);
-      this.rejected += 1;
+      return {
+        ...update,
+        resolution,
+        stale: false,
+        appliedToPublished: true,
+      };
     }
-    return { ...update };
+
+    if (currentPublishedSeq !== update.basePublishedSequence) {
+      this.staleResolutions += 1;
+      return {
+        ...update,
+        resolution,
+        stale: true,
+        appliedToPublished: false,
+      };
+    }
+
+    const currentPublishedValue = this.published.get(key);
+    this.published.set(key, update.lastPublishedValue);
+    if (currentPublishedValue !== update.lastPublishedValue) {
+      this.publishedSequence.set(key, this.nextKeySequence(key));
+    }
+    this.rejected += 1;
+    return {
+      ...update,
+      resolution,
+      stale: false,
+      appliedToPublished: true,
+    };
+  }
+
+  private nextKeySequence(key: string): number {
+    const next = (this.keySequence.get(key) ?? 0) + 1;
+    this.keySequence.set(key, next);
+    return next;
   }
 
   private agreesWith(sourceValue: number, proposedValue: number): boolean {
