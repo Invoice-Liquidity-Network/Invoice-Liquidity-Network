@@ -27,6 +27,12 @@
  *                                     the hold.
  */
 
+import {
+  readFractionEnv,
+  readNonNegativeNumberEnv,
+  readPositiveIntegerEnv,
+} from './riskConfigValidation';
+
 /** Signal streams the oracle publishes per payer, grouped by feed type. */
 export const SIGNAL_FEEDS = [
   'history',
@@ -72,15 +78,6 @@ export function defaultDeltaBoundsConfig(): DeltaBoundsConfig {
   };
 }
 
-function readNumber(env: Record<string, string | undefined>, key: string): number | undefined {
-  const raw = env[key];
-  if (raw === undefined || raw.trim() === '') {
-    return undefined;
-  }
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
 /**
  * Env overrides, per feed:
  *   ORACLE_DELTA_BOUND_<FEED>_RELATIVE / _ABSOLUTE / _QUORUM
@@ -95,14 +92,17 @@ export function loadDeltaBoundsConfig(
   for (const feed of SIGNAL_FEEDS) {
     const prefix = `ORACLE_DELTA_BOUND_${feed.toUpperCase().replace(/-/g, '_')}`;
     const bound = config.bounds[feed];
-    bound.maxRelativeDelta = readNumber(env, `${prefix}_RELATIVE`) ?? bound.maxRelativeDelta;
-    bound.maxAbsoluteDelta = readNumber(env, `${prefix}_ABSOLUTE`) ?? bound.maxAbsoluteDelta;
-    bound.quorumSize = readNumber(env, `${prefix}_QUORUM`) ?? bound.quorumSize;
+    bound.maxRelativeDelta =
+      readNonNegativeNumberEnv(env, `${prefix}_RELATIVE`) ?? bound.maxRelativeDelta;
+    bound.maxAbsoluteDelta =
+      readNonNegativeNumberEnv(env, `${prefix}_ABSOLUTE`) ?? bound.maxAbsoluteDelta;
+    bound.quorumSize = readPositiveIntegerEnv(env, `${prefix}_QUORUM`) ?? bound.quorumSize;
   }
 
-  config.maxHeldUpdates = readNumber(env, 'ORACLE_DELTA_MAX_HELD_UPDATES') ?? config.maxHeldUpdates;
+  config.maxHeldUpdates =
+    readPositiveIntegerEnv(env, 'ORACLE_DELTA_MAX_HELD_UPDATES') ?? config.maxHeldUpdates;
   config.quorumAgreementTolerance =
-    readNumber(env, 'ORACLE_DELTA_QUORUM_TOLERANCE') ?? config.quorumAgreementTolerance;
+    readFractionEnv(env, 'ORACLE_DELTA_QUORUM_TOLERANCE') ?? config.quorumAgreementTolerance;
 
   return config;
 }
