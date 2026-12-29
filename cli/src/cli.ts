@@ -37,6 +37,7 @@ import { registerCompletionCommand } from './completion';
 import { registerEnvCommands } from './env';
 import {
   promptMissingArguments,
+  secret as promptSecret,
   validateStellarAddress,
   validatePositiveInteger,
   validatePositiveNumber,
@@ -1339,6 +1340,18 @@ export async function runCli(
       await versionManager.showChangelog(version);
     });
   // Wallet management commands
+  async function resolveWalletInput(envVar: string, promptLabel: string): Promise<string> {
+    const fromEnv = process.env[envVar];
+    if (fromEnv && fromEnv.length > 0) {
+      return fromEnv;
+    }
+    const entered = await promptSecret(promptLabel);
+    if (!entered) {
+      throw new Error(`Missing required input (${envVar} or interactive prompt).`);
+    }
+    return entered;
+  }
+
   const walletCommand = program
     .command('wallet')
     .description('Manage Stellar keypairs for use with ILN.');
@@ -1347,25 +1360,28 @@ export async function runCli(
     .command('create')
     .description('Generate a new Stellar keypair and store it encrypted.')
     .requiredOption('--name <name>', 'wallet name identifier')
-    .requiredOption('--password <password>', 'encryption password for the wallet')
     .addHelpText(
       'after',
       [
         '',
         helpSection('Examples:'),
-        helpExample('iln wallet create --name my-wallet --password "my-secret"'),
+        helpExample('iln wallet create --name my-wallet'),
         '',
         helpSection('Tips:'),
-        helpExample('Wallets are stored encrypted at ~/.iln/wallets/.'),
-        helpExample('Use a strong password to protect your keypair.'),
+        helpExample('Wallets are stored encrypted at ~/.iln/wallets/ with 0600 permissions.'),
+        helpExample('Set ILN_WALLET_PASSWORD in non-interactive environments instead of CLI flags.'),
         '',
         helpSection('See also:'),
         helpExample('iln wallet list       List all stored wallets'),
         helpExample('iln wallet import     Import an existing secret key'),
       ].join('\n')
     )
-    .action((options: { name: string; password: string }) => {
-      const wallet = createWallet(options.name, options.password);
+    .action(async (options: { name: string }) => {
+      const password = await resolveWalletInput(
+        'ILN_WALLET_PASSWORD',
+        'Enter encryption password for the wallet: '
+      );
+      const wallet = createWallet(options.name, password);
       ui.success(`Created wallet '${wallet.name}'`);
       ui.info(`Public key: ${wallet.publicKey}`);
       ui.info(`Created at: ${wallet.createdAt}`);
@@ -1375,26 +1391,34 @@ export async function runCli(
     .command('import')
     .description('Import an existing Stellar secret key into an encrypted wallet.')
     .requiredOption('--name <name>', 'wallet name identifier')
-    .requiredOption('--secret <secret>', 'Stellar secret key (starts with S)')
-    .requiredOption('--password <password>', 'encryption password for the wallet')
     .addHelpText(
       'after',
       [
         '',
         helpSection('Examples:'),
-        helpExample('iln wallet import --name my-wallet --secret SABC... --password "my-secret"'),
+        helpExample('iln wallet import --name my-wallet'),
         '',
         helpSection('Tips:'),
         helpExample('The secret key is validated before import.'),
-        helpExample('Use a strong password to protect your keypair.'),
+        helpExample(
+          'Set ILN_WALLET_SECRET and ILN_WALLET_PASSWORD in non-interactive environments.'
+        ),
         '',
         helpSection('See also:'),
         helpExample('iln wallet list       List all stored wallets'),
         helpExample('iln wallet create     Generate a new keypair'),
       ].join('\n')
     )
-    .action((options: { name: string; secret: string; password: string }) => {
-      const wallet = importWallet(options.name, options.secret, options.password);
+    .action(async (options: { name: string }) => {
+      const secretKey = await resolveWalletInput(
+        'ILN_WALLET_SECRET',
+        'Enter Stellar secret key (starts with S): '
+      );
+      const password = await resolveWalletInput(
+        'ILN_WALLET_PASSWORD',
+        'Enter encryption password for the wallet: '
+      );
+      const wallet = importWallet(options.name, secretKey, password);
       ui.success(`Imported wallet '${wallet.name}'`);
       ui.info(`Public key: ${wallet.publicKey}`);
       ui.info(`Created at: ${wallet.createdAt}`);
@@ -1445,14 +1469,13 @@ export async function runCli(
     .command('fund')
     .description('Fund a wallet from Stellar Friendbot (testnet only).')
     .requiredOption('--name <name>', 'wallet name to fund')
-    .requiredOption('--password <password>', 'encryption password for the wallet')
     .option('--friendbot <url>', 'Friendbot URL', 'https://friendbot.stellar.org')
     .addHelpText(
       'after',
       [
         '',
         helpSection('Examples:'),
-        helpExample('iln wallet fund --name my-wallet --password "my-secret"'),
+        helpExample('iln wallet fund --name my-wallet'),
         '',
         helpSection('Tips:'),
         helpExample('Only works on testnet. Requires the wallet to exist.'),
@@ -1462,7 +1485,7 @@ export async function runCli(
         helpExample('iln wallet list       List all stored wallets'),
       ].join('\n')
     )
-    .action(async (options: { name: string; password: string; friendbot?: string }) => {
+    .action(async (options: { name: string; friendbot?: string }) => {
       const wallets = listWallets();
       const wallet = wallets.find((w) => w.name === options.name);
       if (!wallet) {
